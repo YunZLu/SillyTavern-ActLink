@@ -9,14 +9,14 @@
 在酒馆里：**扩展面板 → 安装扩展 → 输入本仓库地址**
 
 ```
-https://github.com/<USERNAME>/SillyTavern-SceneForge
+https://github.com/YunZLu/SillyTavern-SceneForge
 ```
 
 或者手动 clone 到扩展目录：
 
 ```bash
 cd SillyTavern/public/scripts/extensions/third-party
-git clone https://github.com/<USERNAME>/SillyTavern-SceneForge
+git clone https://github.com/YunZLu/SillyTavern-SceneForge
 ```
 
 装完刷新页面，右侧扩展面板里会出现「SceneForge 分幕工坊」。
