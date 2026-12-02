@@ -2,6 +2,12 @@ MIT License
 
 Copyright (c) 2026 YunZL
 
+Portions of this software (lib/importer.js) are ported from LoreCodex
+(https://github.com/lena13144/lorecodex), originally located at
+extension/st-tree-lore/engine/importer.js:
+
+Copyright (c) 2026 lena13144
+
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
 in the Software without restriction, including without limitation the rights
@@ -22,5 +28,6 @@ SOFTWARE.
 
 ---
 
-lib/importer.js is ported from LoreCodex (https://github.com/lena13144/lorecodex),
-Copyright (c) LoreCodex contributors, also released under the MIT License.
+The MIT License above applies to the whole repository. The copyright notice of
+LoreCodex (Copyright (c) 2026 lena13144) is retained here and in lib/importer.js
+as required by the MIT License.

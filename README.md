@@ -61,4 +61,6 @@ style.css         面板样式
 
 ## 许可
 
-MIT，见 [LICENSE](LICENSE)。切分引擎来自 LoreCodex（MIT），版权归原作者。
+MIT，见 [LICENSE](LICENSE)。
+
+`lib/importer.js`（文本切分引擎）移植自 [LoreCodex](https://github.com/lena13144/lorecodex) 的 `extension/st-tree-lore/engine/importer.js`，同样以 MIT 发布，版权归 **Copyright (c) 2026 lena13144**，已按 MIT 要求在 `LICENSE` 与源文件头部保留其版权声明。
