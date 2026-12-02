@@ -60,15 +60,32 @@
 }
 
 /* ── 弹窗 ───────────────────────────────────────────────────────────────── */
+/* 自成一体：不依赖宿主是否全局设了 border-box */
+.sf-modal,
+.sf-modal *,
+.sf-modal *::before,
+.sf-modal *::after {
+    box-sizing: border-box;
+}
+
 .sf-modal {
     position: fixed;
     inset: 0;
     z-index: 30000;
+    height: 100vh;
+    height: 100dvh; /* 移动端：跟随地址栏收放的真实可见高度 */
+    box-sizing: border-box;
     background: rgba(0, 0, 0, 0.55);
     display: flex;
     align-items: center;
     justify-content: center;
     padding: 3vh 3vw;
+    overscroll-behavior: contain;
+}
+
+/* 打开弹窗时锁住背景滚动：避免手机上页面滚过之后 fixed 定位偏移 */
+body.sf-modal-open {
+    overflow: hidden;
 }
 
 .sf-modal-box {
@@ -76,6 +93,9 @@
     flex-direction: column;
     width: min(1180px, 94vw);
     height: min(86vh, 900px);
+    height: min(86dvh, 900px);
+    max-height: 100%;
+    min-height: 0;
     background: var(--SmartThemeBlurTintColor, #1e1e1e);
     color: var(--SmartThemeBodyColor, #e8e8e8);
     border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.18));
@@ -349,15 +369,86 @@
     opacity: 0.7;
 }
 
-@media (max-width: 760px) {
+/* ── 手机 / 竖屏：全屏铺满，不参与居中计算，彻底避开 vh 偏移 ─────────────── */
+@media (max-width: 760px), (orientation: portrait) and (max-aspect-ratio: 3/4) {
+    .sf-modal {
+        padding: 0;
+        align-items: stretch;
+        justify-content: stretch;
+    }
+
+    .sf-modal-box {
+        width: 100%;
+        height: 100%;
+        max-height: 100%;
+        border: none;
+        border-radius: 0;
+        box-shadow: none;
+    }
+
+    .sf-modal-head {
+        padding: 8px 10px;
+        gap: 6px;
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .sf-modal-actions {
+        width: 100%;
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 4px;
+    }
+
+    /* 四个按钮 2×2 排，用 grid 而不是 flex-basis，避免被 padding 撑破 */
+    .sf-modal-actions > .sf-btn-sm,
+    .sf-modal-actions > label.sf-btn-sm {
+        box-sizing: border-box;
+        width: 100%;
+        min-width: 0;
+        margin: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+        font-size: 0.78em;
+        padding: 6px 7px;
+        white-space: nowrap;
+    }
+
     .sf-modal-body {
         flex-direction: column;
     }
 
     .sf-list-pane {
         width: 100%;
-        max-height: 30vh;
+        max-height: 28vh;
+        max-height: 28dvh;
+        flex: none;
         border-right: none;
         border-bottom: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.14));
+        -webkit-overflow-scrolling: touch;
+    }
+
+    .sf-detail-pane {
+        -webkit-overflow-scrolling: touch;
+    }
+
+    .sf-modal-foot {
+        padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
+    }
+
+    .sf-foot-label {
+        flex: 1 1 100%;
+        justify-content: space-between;
+    }
+
+    .sf-foot-label select {
+        max-width: none;
+        flex: 1;
+    }
+
+    .sf-foot-hint {
+        flex: 1 1 100%;
     }
 }

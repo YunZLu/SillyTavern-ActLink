@@ -152,6 +152,11 @@ function persistSettings() {
 
 // ── 书库管理面板 ────────────────────────────────────────────────────────────
 
+function closeManager() {
+    $('#sf_modal').remove();
+    $('body').removeClass('sf-modal-open');
+}
+
 function openManager() {
     if ($('#sf_modal').length) return;
     const html = `
@@ -183,9 +188,10 @@ function openManager() {
         </div>
     </div>`;
     $('body').append(html);
+    $('body').addClass('sf-modal-open');
 
-    $('#sf_close').on('click', () => $('#sf_modal').remove());
-    $('#sf_modal').on('click', (e) => { if (e.target.id === 'sf_modal') $('#sf_modal').remove(); });
+    $('#sf_close').on('click', closeManager);
+    $('#sf_modal').on('click', (e) => { if (e.target.id === 'sf_modal') closeManager(); });
     $('#sf_refresh').on('click', async () => { await refreshCorpora(); renderManager(); });
     $('#sf_delete').on('click', deleteCurrent);
     $('#sf_file').on('change', async function () {

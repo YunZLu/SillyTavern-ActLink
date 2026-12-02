@@ -58,6 +58,7 @@ style.css         面板样式
 - 只支持 IndexedDB 存储；LoreCodex 的 `st-files` 跨设备模式不读
 - 只导入 `.txt` / `.md` / `.epub`；世界书 `.json` 和 `.lorepack.json` 请在 LoreCodex 里导入（导完这里能看见）
 - 不做 LLM 摘要、不做角色绑定、不做检索注入——这些留在 LoreCodex
+- 手机 / 竖屏下书库管理面板改为全屏铺满（`100dvh` + 安全区内边距），不再用桌面那种居中浮层
 
 ## 许可
 
