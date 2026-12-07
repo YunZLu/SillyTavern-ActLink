@@ -22,6 +22,9 @@ const state = {
     pack: null,
     scope: '',
     sceneIndex: -1,
+    sceneQuery: '',
+    readerOpen: false,
+    exportSet: [],
     titleMode: 'none',
     theme: 'auto',
     customCss: '',
@@ -296,7 +299,7 @@ function openManager() {
     if ($('#sf_modal').length) return;
     const html = `
     <div id="sf_modal" class="sf-modal">
-        <div class="sf-modal-box">
+        <div class="sf-modal-box sf-mgr-box">
             <div class="sf-modal-head">
                 <b>书库管理</b>
                 <div class="sf-modal-actions">
@@ -306,28 +309,55 @@ function openManager() {
                     </label>
                     <button type="button" id="sf_refresh" class="menu_button sf-btn-sm">刷新</button>
                     <button type="button" id="sf_delete" class="menu_button sf-btn-sm sf-btn-danger">删除当前书库</button>
-                    <button type="button" id="sf_close" class="menu_button sf-btn-sm">关闭</button>
+                    <button type="button" id="sf_close" class="menu_button sf-btn-sm sf-close-btn">关闭</button>
                 </div>
             </div>
-            <div class="sf-modal-body">
-                <div class="sf-list-pane"><div id="sf_list" class="sf-list"></div></div>
-                <div class="sf-detail-pane"><div id="sf_detail" class="sf-detail"></div></div>
+            <div class="sf-modal-body sf-mgr-body">
+                <div class="sf-list-pane">
+                    <div class="sf-pane-title">书库<span id="sf_list_count" class="sf-pane-count"></span></div>
+                    <div id="sf_list" class="sf-list"></div>
+                </div>
+                <div id="sf_detail" class="sf-detail"></div>
+                <aside id="sf_reader" class="sf-reader-pane">
+                    <div class="sf-reader-head">
+                        <button type="button" id="sf_reader_toggle" class="sf-reader-toggle" title="收起 / 展开正文" aria-expanded="false">
+                            <i class="fa-solid fa-chevron-up"></i>
+                        </button>
+                        <div class="sf-reader-id">
+                            <div class="sf-reader-no" id="sf_reader_no">正文预览</div>
+                            <div class="sf-reader-name" id="sf_reader_name">点任意一幕看正文</div>
+                        </div>
+                        <div class="sf-reader-nav">
+                            <button type="button" id="sf_prev" class="menu_button sf-btn-sm" title="上一幕">‹</button>
+                            <button type="button" id="sf_next" class="menu_button sf-btn-sm" title="下一幕">›</button>
+                        </div>
+                    </div>
+                    <div class="sf-reader-meta" id="sf_reader_meta"></div>
+                    <div class="sf-reader-body" id="sf_reader_body"></div>
+                </aside>
             </div>
             <div class="sf-modal-foot">
-                <label class="sf-foot-label">分卷
-                    <select id="sf_scope" class="text_pole"></select>
-                </label>
-                <div class="sf-foot-label sf-foot-range">
-                    <span>章节</span>
-                    第 <input id="sf_from_m" class="text_pole" type="number" min="0" placeholder="起" />
-                    至 <input id="sf_to_m" class="text_pole" type="number" min="0" placeholder="止" /> 章
-                    <button type="button" id="sf_range_all_m" class="menu_button sf-btn-sm">全部</button>
+                <button type="button" id="sf_foot_toggle" class="sf-foot-toggle" aria-expanded="false">
+                    <i class="fa-solid fa-sliders"></i><span>导出设置</span>
+                </button>
+                <div class="sf-foot-main">
+                    <label class="sf-foot-label">分卷
+                        <select id="sf_scope" class="text_pole"></select>
+                    </label>
+                    <div class="sf-foot-label sf-foot-range">
+                        <span>章节</span>
+                        第 <input id="sf_from_m" class="text_pole" type="number" min="0" placeholder="起" />
+                        至 <input id="sf_to_m" class="text_pole" type="number" min="0" placeholder="止" /> 章
+                        <button type="button" id="sf_range_all_m" class="menu_button sf-btn-sm">全部</button>
+                    </div>
+                    <label class="sf-foot-label">楼层标题
+                        <select id="sf_title_mode_m" class="text_pole"></select>
+                    </label>
                 </div>
-                <label class="sf-foot-label">楼层标题
-                    <select id="sf_title_mode_m" class="text_pole"></select>
-                </label>
+                <div class="sf-foot-act">
+                    <span id="sf_foot_hint" class="sf-foot-hint"></span>
+                </div>
                 <button type="button" id="sf_modal_export" class="menu_button sf-btn-primary">导出到聊天记录</button>
-                <span id="sf_foot_hint" class="sf-foot-hint"></span>
             </div>
         </div>
     </div>`;
@@ -345,22 +375,32 @@ function openManager() {
     });
     $('#sf_scope').on('change', function () {
         state.scope = String($(this).val() || '');
+        resetSelection();
+        renderDetail();
         renderExportHint();
     });
-    $('#sf_from_m, #sf_to_m').on('change input', function () {
+    // 章节范围：输入时防抖，否则每敲一个数字都要重排几百行幕列表
+    const applyRange = () => {
         state.exportFrom = String($('#sf_from_m').val() || '');
         state.exportTo = String($('#sf_to_m').val() || '');
         persistSettings();
         renderRangeInputs();
-        renderExportHint();
+        resetSelection();
+        renderDetail();
         renderPanelMeta();
+    };
+    $('#sf_from_m, #sf_to_m').on('change', applyRange);
+    $('#sf_from_m, #sf_to_m').on('input', function () {
+        clearTimeout(rangeTimer);
+        rangeTimer = setTimeout(applyRange, 400);
     });
     $('#sf_range_all_m').on('click', function () {
         state.exportFrom = '';
         state.exportTo = '';
         persistSettings();
         renderRangeInputs();
-        renderExportHint();
+        resetSelection();
+        renderDetail();
         renderPanelMeta();
     });
     $('#sf_title_mode_m').on('change', function () {
@@ -370,62 +410,113 @@ function openManager() {
     });
     $('#sf_modal_export').on('click', () => runExport(state.scope));
 
+    // 幕搜索 / 跳楼号（元素由 renderDetail 生成，绑定在那边）
+    $('#sf_reader_toggle').on('click', function () {
+        if (state.sceneIndex < 0) return;
+        state.readerOpen = !state.readerOpen;
+        renderReader();
+    });
+    $('#sf_prev').on('click', () => selectScene(state.sceneIndex - 1));
+    $('#sf_next').on('click', () => selectScene(state.sceneIndex + 1));
+
+    // 手机上把「导出设置」折起来，省出正文的地方
+    $('#sf_foot_toggle').on('click', function () {
+        const $foot = $('#sf_modal .sf-modal-foot');
+        const open = !$foot.hasClass('sf-foot-open');
+        $foot.toggleClass('sf-foot-open', open);
+        $(this).attr('aria-expanded', open ? 'true' : 'false');
+        // 展开导出设置时把正文收回去，不然中间只剩一行幕
+        if (open && state.readerOpen) {
+            state.readerOpen = false;
+            renderReader();
+        }
+    });
+
     renderTitleModes();
     renderRangeInputs();
     renderManager();
 }
 
+let rangeTimer = 0;
+
+function resetSelection() {
+    state.sceneIndex = -1;
+    state.readerOpen = false;
+}
+
 function renderManager() {
     if (!$('#sf_modal').length) return;
-    const $list = $('#sf_list');
-    if (!state.corpora.length) {
-        $list.html('<div class="sf-empty">还没有书库。点右上角「导入新书库」把小说切成幕。</div>');
-    } else {
-        $list.html(state.corpora.map((c) => {
-            const st = c.indexData?.stats || {};
-            const active = c.id === state.corpusId ? ' active' : '';
-            return `<div class="sf-item${active}" data-id="${esc(c.id)}">
-                <div class="sf-item-name">${esc(c.config?.name || c.id)}</div>
-                <div class="sf-item-sub">${st.scenes ?? 0} 幕 · ${st.arcs ?? 0} 篇 · ${fmtChars(st.total_chars)}</div>
-            </div>`;
-        }).join(''));
-        $list.find('.sf-item').on('click', async function () {
-            state.corpusId = String($(this).data('id'));
-            persistSettings();
-            renderCorpusSelect();
-            await loadCurrentPack();
-            renderManager();
-        });
-    }
-    renderDetail();
+    renderBookList();
     renderScopeSelect();
+    renderDetail();
+}
+
+/** 左侧书库列表（手机上横着排成一条，点一下换书）。 */
+function renderBookList() {
+    const $list = $('#sf_list');
+    if (!$list.length) return;
+    $('#sf_list_count').text(state.corpora.length ? String(state.corpora.length) : '');
+    if (!state.corpora.length) {
+        $list.html('<div class="sf-empty">还没有书库。点上面「导入新书库」把小说切成幕。</div>');
+        return;
+    }
+    $list.html(state.corpora.map((c) => {
+        const st = c.indexData?.stats || {};
+        const active = c.id === state.corpusId ? ' active' : '';
+        return `<div class="sf-item${active}" data-id="${esc(c.id)}">
+            <div class="sf-item-name">${esc(c.config?.name || c.id)}</div>
+            <div class="sf-item-sub">${st.scenes ?? 0} 幕 · ${fmtChars(st.total_chars)}</div>
+        </div>`;
+    }).join(''));
+    $list.find('.sf-item').on('click', async function () {
+        state.corpusId = String($(this).data('id'));
+        state.sceneQuery = '';
+        persistSettings();
+        renderCorpusSelect();
+        resetSelection();
+        await loadCurrentPack();
+        renderManager();
+    });
 }
 
 function renderScopeSelect() {
     const $scope = $('#sf_scope');
     if (!$scope.length) return;
     const vols = state.pack ? listVolumes(state.pack) : [];
+    if (state.scope && !vols.includes(state.scope)) state.scope = '';
     const opts = ['<option value="">全部（整本书库）</option>']
         .concat(vols.map((v) => `<option value="${esc(v)}"${v === state.scope ? ' selected' : ''}>${esc(v)}</option>`));
     $scope.html(opts.join(''));
-    if (state.scope && !vols.includes(state.scope)) state.scope = '';
     renderExportHint();
 }
 
 function renderExportHint() {
-    if (!state.pack) { $('#sf_foot_hint').text(''); return; }
+    if (!state.pack) {
+        $('#sf_foot_hint').text('');
+        $('#sf_modal_export').prop('disabled', true);
+        return;
+    }
     const n = filterByChapter(flattenScenes(state.pack, state.scope), state.exportFrom, state.exportTo).length;
     $('#sf_foot_hint').text(n ? `将写入 ${n} 层：0–${n - 1} 楼` : '该范围内没有幕');
+    $('#sf_modal_export').prop('disabled', !n);
 }
 
+/** 右栏：结构摘要 + 幕列表（列表就是导出范围，序号＝聊天楼层）。 */
 function renderDetail() {
     const $d = $('#sf_detail');
+    if (!$d.length) return;
     if (!state.pack) {
-        $d.html('<div class="sf-empty">选择左侧书库查看结构预览。</div>');
+        state.exportSet = [];
+        // 一本书都没有时，书库列表已经说了「还没有书库」，这里就别重复
+        $d.html(state.corpora.length ? '<div class="sf-empty">选一本书，看结构和正文。</div>' : '');
+        renderReader();
         return;
     }
     const report = importer.inspectCorpusStructure(state.pack);
-    const scenes = flattenScenes(state.pack);
+    const all = flattenScenes(state.pack);
+    const list = filterByChapter(flattenScenes(state.pack, state.scope), state.exportFrom, state.exportTo);
+    state.exportSet = list;
+    if (state.sceneIndex >= list.length) resetSelection();
     const cfgName = state.pack.config?.name || state.pack.id;
 
     const chips = [
@@ -443,38 +534,144 @@ function renderDetail() {
 
     const volRows = report.seriesBreakdown.map((s) => `<tr><td>${esc(s.name)}</td><td>${s.arcs}</td><td>${s.scenes}</td><td>${fmtChars(s.chars)}</td></tr>`).join('');
 
-    const sceneRows = scenes.map((s, i) => `
-        <div class="sf-scene${i === state.sceneIndex ? ' active' : ''}" data-i="${i}">
-            <span class="sf-scene-no">${i}</span>
-            <span class="sf-scene-title">${esc(s.title)}</span>
-            <span class="sf-scene-meta">${esc(s.series)} · ${fmtChars(s.chars)}</span>
-        </div>`).join('');
-
-    const cur = state.sceneIndex >= 0 ? scenes[state.sceneIndex] : null;
+    const rangeHtml = (state.exportFrom || state.exportTo)
+        ? `<div class="sf-scene-range">
+               只显示第 ${esc(state.exportFrom || '1')}–${esc(state.exportTo || '末')} 章 · 全书 ${all.length} 幕
+               <button type="button" id="sf_scene_showall" class="sf-range-clear">显示全部</button>
+           </div>`
+        : '';
 
     $d.html(`
         <div class="sf-detail-head">
             <div class="sf-detail-name">${esc(cfgName)}</div>
             <div class="sf-chips">${chips}</div>
             ${warnHtml}
+            <details class="sf-fold">
+                <summary>结构详情 · 分卷明细</summary>
+                <table class="sf-table">
+                    <thead><tr><th>卷</th><th>篇</th><th>幕</th><th>字数</th></tr></thead>
+                    <tbody>${volRows || '<tr><td colspan="4">未识别到分卷</td></tr>'}</tbody>
+                </table>
+            </details>
         </div>
-        <div class="sf-section-title">分卷明细</div>
-        <table class="sf-table">
-            <thead><tr><th>卷</th><th>篇</th><th>幕</th><th>字数</th></tr></thead>
-            <tbody>${volRows || '<tr><td colspan="4">未识别到分卷</td></tr>'}</tbody>
-        </table>
-        <div class="sf-section-title">幕列表（点一行看正文，序号即聊天楼层）</div>
-        <div class="sf-scenes">${sceneRows || '<div class="sf-empty">没有幕</div>'}</div>
-        <div class="sf-reader">
-            <div class="sf-reader-head">${cur ? `第 ${state.sceneIndex} 楼 · ${esc(cur.title)}` : '正文预览'}</div>
-            <div class="sf-reader-body">${cur ? esc(cur.text) : '点上方任意一幕查看正文。'}</div>
+        <div class="sf-scene-bar">
+            <div class="sf-scene-search">
+                <i class="fa-solid fa-magnifying-glass"></i>
+                <input id="sf_scene_q" class="text_pole" type="search" autocomplete="off" placeholder="搜标题 / 输楼层号跳转" value="${esc(state.sceneQuery)}" />
+                <span class="sf-scene-count" id="sf_scene_count"></span>
+            </div>
+            ${rangeHtml}
         </div>
+        <div id="sf_scenes" class="sf-scenes"></div>
     `);
 
-    $d.find('.sf-scene').on('click', function () {
-        state.sceneIndex = Number($(this).data('i'));
-        renderDetail();
+    $('#sf_scene_q').on('input', function () {
+        state.sceneQuery = String($(this).val() || '');
+        renderScenes();
     });
+    $('#sf_scene_showall').on('click', function () {
+        state.exportFrom = '';
+        state.exportTo = '';
+        persistSettings();
+        renderRangeInputs();
+        resetSelection();
+        renderDetail();
+        renderPanelMeta();
+    });
+
+    renderScenes();
+    renderReader();
+    renderExportHint();
+}
+
+/** 幕列表：按分卷插小标题，可按标题 / 楼层号过滤。 */
+function renderScenes() {
+    const $box = $('#sf_scenes');
+    if (!$box.length) return;
+    const list = state.exportSet || [];
+    const q = String(state.sceneQuery || '').trim();
+    const qLower = q.toLowerCase();
+    const numeric = /^[0-9]+$/.test(q);
+    const parts = [];
+    let shown = 0;
+    let lastSeries = '';
+
+    list.forEach((s, i) => {
+        if (q) {
+            const hit = numeric
+                ? String(i) === q || String(i).startsWith(q)
+                : String(s.title || '').toLowerCase().includes(qLower) || String(s.series || '').toLowerCase().includes(qLower);
+            if (!hit) return;
+        }
+        if (s.series && s.series !== lastSeries) {
+            lastSeries = s.series;
+            parts.push(`<div class="sf-scene-group">${esc(s.series)}</div>`);
+        }
+        shown += 1;
+        const active = i === state.sceneIndex ? ' active' : '';
+        parts.push(`<div class="sf-scene${active}" data-i="${i}" role="button" tabindex="0">
+            <span class="sf-scene-no">${i}</span>
+            <span class="sf-scene-title">${esc(s.title)}</span>
+            <span class="sf-scene-meta">${fmtChars(s.chars)}</span>
+        </div>`);
+    });
+
+    if (!parts.length) {
+        $box.html(list.length
+            ? '<div class="sf-empty">没有匹配的幕，换个关键词。</div>'
+            : '<div class="sf-empty">当前范围内没有幕 —— 换个分卷，或点「全部」清掉章节范围。</div>');
+    } else {
+        $box.html(parts.join(''));
+    }
+    $('#sf_scene_count').text(q ? `${shown} / ${list.length} 幕` : `${list.length} 幕`);
+    $box.find('.sf-scene').on('click', function () {
+        selectScene(Number($(this).data('i')));
+    });
+}
+
+/** 选中一幕：只更新高亮和右侧正文，不重排列表（否则手机上一刷新就跳回顶部）。 */
+function selectScene(i) {
+    const list = state.exportSet || [];
+    if (!Number.isInteger(i) || i < 0 || !list[i]) return;
+    state.sceneIndex = i;
+    state.readerOpen = true;
+    $('#sf_scenes .sf-scene').removeClass('active').filter(`[data-i="${i}"]`).addClass('active');
+    renderReader();
+    const el = document.querySelector(`#sf_scenes .sf-scene[data-i="${i}"]`);
+    if (el) keepRowVisible(el);
+    const body = document.getElementById('sf_reader_body');
+    if (body) body.scrollTop = 0;
+}
+
+/** 让被点的那一行留在可视区里，别被展开的正文面板挤出去。 */
+function keepRowVisible(el) {
+    const box = document.getElementById('sf_detail');
+    if (!box) return;
+    const r = el.getBoundingClientRect();
+    const br = box.getBoundingClientRect();
+    const pad = 52;
+    if (r.top < br.top + pad) box.scrollTop -= (br.top + pad - r.top);
+    else if (r.bottom > br.bottom - 8) box.scrollTop += (r.bottom - br.bottom + 8);
+}
+
+function renderReader() {
+    const $r = $('#sf_reader');
+    if (!$r.length) return;
+    const list = state.exportSet || [];
+    const cur = state.sceneIndex >= 0 ? list[state.sceneIndex] : null;
+    const open = !!cur && state.readerOpen;
+
+    $r.toggleClass('is-open', open).toggleClass('has-scene', !!cur);
+    $('#sf_reader_no').text(cur ? `第 ${state.sceneIndex} 楼` : '正文预览');
+    $('#sf_reader_name').text(cur ? cur.title : '还没选幕');
+    $('#sf_reader_meta').text(cur
+        ? [cur.series, fmtChars(cur.chars), `${state.sceneIndex} / ${list.length - 1}`].filter(Boolean).join(' · ')
+        : '').toggleClass('is-empty', !cur);
+    $('#sf_reader_body').text(cur ? cur.text : '点任意一幕，正文显示在这里。').toggleClass('is-empty', !cur);
+    $('#sf_prev').prop('disabled', !cur || state.sceneIndex <= 0);
+    $('#sf_next').prop('disabled', !cur || state.sceneIndex >= list.length - 1);
+    $('#sf_reader_toggle').attr('aria-expanded', open ? 'true' : 'false')
+        .find('i').attr('class', open ? 'fa-solid fa-chevron-down' : 'fa-solid fa-chevron-up');
 }
 
 // ── 导入 ────────────────────────────────────────────────────────────────────
@@ -898,7 +1095,7 @@ async function deleteCurrent() {
     if (!state.corpusId) return;
     const meta = currentCorpusMeta();
     const label = meta?.config?.name || state.corpusId;
-    if (!confirm(`删除书库「${label}」？此操作不可撤销。`)) return;
+    if (!confirm(`删除书库「${label}」？\n\n这本书和 LoreCodex 共用同一份书库数据，删掉之后两边都看不到，且不可撤销。`)) return;
     await store.deleteCorpus(state.corpusId);
     state.corpusId = '';
     state.pack = null;

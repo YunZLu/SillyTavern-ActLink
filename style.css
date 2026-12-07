@@ -285,6 +285,9 @@ body.sf-modal-open {
     border-radius: var(--sf-radius);
     box-shadow: var(--sf-shadow);
     overflow: hidden;
+    /* 酒馆的模糊底色本身带透明度，不糊一下背后聊天气泡会透上来 */
+    backdrop-filter: blur(18px) saturate(1.05);
+    -webkit-backdrop-filter: blur(18px) saturate(1.05);
 }
 
 .sf-modal-head {
@@ -337,18 +340,46 @@ body.sf-modal-open {
     background: var(--sf-surface-hi);
 }
 
+/* ── 书库管理：三栏（书库 / 幕列表 / 正文） ─────────────────────────────── */
+.sf-mgr-body {
+    flex-direction: row;
+    align-items: stretch;
+}
+
 .sf-list-pane {
-    width: 260px;
+    width: 232px;
     flex: none;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
     border-right: 1px solid var(--sf-line);
-    overflow-y: auto;
+}
+
+.sf-pane-title {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 10px 12px 4px;
+    font-size: 0.76em;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    opacity: 0.55;
+}
+
+.sf-pane-count {
+    font-weight: 400;
+    opacity: 0.8;
 }
 
 .sf-list {
-    padding: 8px;
+    flex: 1;
+    min-height: 0;
+    padding: 6px 8px 10px;
     display: flex;
     flex-direction: column;
     gap: 6px;
+    overflow-y: auto;
 }
 
 .sf-item {
@@ -381,20 +412,22 @@ body.sf-modal-open {
     margin-top: 3px;
 }
 
-.sf-detail-pane {
+/* 中间栏：整列自己滚，里面不再套滚动区（手机上套两层滚动最难受） */
+.sf-detail {
     flex: 1;
     min-width: 0;
     overflow-y: auto;
+    position: relative;
 }
 
-.sf-detail {
-    padding: 14px 16px 24px;
+.sf-detail-head {
+    padding: 12px 14px 0;
 }
 
 .sf-detail-name {
-    font-size: 1.06em;
+    font-size: 1.02em;
     font-weight: 700;
-    margin-bottom: 10px;
+    margin-bottom: 8px;
     word-break: break-all;
 }
 
@@ -402,7 +435,7 @@ body.sf-modal-open {
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
-    margin-bottom: 12px;
+    margin-bottom: 10px;
 }
 
 .sf-chip {
@@ -450,12 +483,43 @@ body.sf-modal-open {
     color: var(--sf-warn);
 }
 
-.sf-section-title {
-    font-size: 0.8em;
-    font-weight: 700;
-    opacity: 0.7;
-    letter-spacing: 0.04em;
-    margin: 16px 0 7px;
+/* 结构预检 / 分卷明细收进折叠块，正文才是主角 */
+.sf-fold {
+    margin: 10px 14px 0;
+    border: 1px solid var(--sf-line);
+    border-radius: var(--sf-radius-sm);
+    background: var(--sf-surface-low);
+    overflow: hidden;
+}
+
+.sf-fold > summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 11px;
+    font-size: 0.78em;
+    opacity: 0.8;
+    cursor: pointer;
+    list-style: none;
+    user-select: none;
+}
+
+.sf-fold > summary::-webkit-details-marker {
+    display: none;
+}
+
+.sf-fold > summary::after {
+    content: "▾";
+    opacity: 0.6;
+}
+
+.sf-fold[open] > summary::after {
+    content: "▴";
+}
+
+.sf-fold .sf-table {
+    padding: 0 4px 4px;
 }
 
 .sf-table {
@@ -476,22 +540,95 @@ body.sf-modal-open {
     font-weight: 500;
 }
 
+/* 搜索条：吸在列表顶部，滚多远都能换章 */
+.sf-scene-bar {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 10px;
+    padding: 8px 14px;
+    background: var(--sf-bg);
+    border-top: 1px solid var(--sf-line);
+    border-bottom: 1px solid var(--sf-line);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+}
+
+.sf-scene-search {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.sf-scene-search > i {
+    position: absolute;
+    left: 11px;
+    font-size: 0.78em;
+    opacity: 0.45;
+    pointer-events: none;
+}
+
+.sf-scene-search .text_pole {
+    flex: 1;
+    min-width: 0;
+    padding-left: 30px;
+}
+
+.sf-scene-count {
+    flex: none;
+    font-size: 0.74em;
+    opacity: 0.6;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.sf-scene-range {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 0.74em;
+    opacity: 0.75;
+    line-height: 1.5;
+}
+
+.sf-range-clear {
+    margin-left: auto;
+    padding: 3px 9px;
+    font-size: 0.95em;
+    border-radius: 999px;
+    border: 1px solid var(--sf-line);
+    background: var(--sf-surface);
+    color: var(--sf-fg);
+    cursor: pointer;
+}
+
 .sf-scenes {
     display: flex;
     flex-direction: column;
-    max-height: 240px;
-    overflow-y: auto;
-    border: 1px solid var(--sf-line);
-    border-radius: var(--sf-radius-sm);
-    -webkit-overflow-scrolling: touch;
+    padding-bottom: 10px;
+}
+
+.sf-scene-group {
+    padding: 12px 14px 5px;
+    font-size: 0.72em;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    opacity: 0.5;
+    background: var(--sf-surface-low);
+    border-bottom: 1px solid var(--sf-line);
 }
 
 .sf-scene {
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 6px 10px;
-    font-size: 0.82em;
+    gap: 10px;
+    padding: 7px 14px;
+    font-size: 0.84em;
     cursor: pointer;
     border-bottom: 1px solid var(--sf-line);
 }
@@ -506,7 +643,7 @@ body.sf-modal-open {
 
 .sf-scene.active {
     background: var(--sf-accent-soft);
-    box-shadow: inset 2px 0 0 var(--sf-accent);
+    box-shadow: inset 3px 0 0 var(--sf-accent);
 }
 
 .sf-scene-no {
@@ -532,29 +669,102 @@ body.sf-modal-open {
     opacity: 0.55;
 }
 
-.sf-reader {
-    margin-top: 12px;
-    border: 1px solid var(--sf-line);
-    border-radius: var(--sf-radius-sm);
-    overflow: hidden;
+/* 右栏正文：桌面常驻，手机上折成底部一条 */
+.sf-reader-pane {
+    width: min(40%, 430px);
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    border-left: 1px solid var(--sf-line);
+    background: var(--sf-surface-low);
 }
 
 .sf-reader-head {
-    padding: 7px 11px;
-    font-size: 0.8em;
-    font-weight: 600;
-    background: var(--sf-surface);
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 12px;
     border-bottom: 1px solid var(--sf-line);
 }
 
+.sf-reader-toggle {
+    display: none;
+    flex: none;
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    border-radius: 50%;
+    border: 1px solid var(--sf-line);
+    background: var(--sf-surface);
+    color: var(--sf-fg);
+    cursor: pointer;
+    font-size: 0.8em;
+}
+
+.sf-reader-id {
+    flex: 1;
+    min-width: 0;
+}
+
+.sf-reader-no {
+    font-size: 0.72em;
+    opacity: 0.6;
+    font-variant-numeric: tabular-nums;
+}
+
+.sf-reader-name {
+    font-size: 0.88em;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.sf-reader-nav {
+    flex: none;
+    display: flex;
+    gap: 4px;
+}
+
+.sf-reader-nav .menu_button {
+    min-width: 32px;
+    padding: 2px 8px;
+    font-size: 0.95em;
+    line-height: 1.4;
+}
+
+.sf-reader-nav .menu_button:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+}
+
+.sf-reader-meta {
+    flex: none;
+    padding: 6px 12px 0;
+    font-size: 0.72em;
+    opacity: 0.55;
+}
+
+.sf-reader-meta.is-empty {
+    display: none;
+}
+
 .sf-reader-body {
-    padding: 12px;
-    max-height: 260px;
+    flex: 1;
+    min-height: 0;
     overflow-y: auto;
+    padding: 6px 14px 22px;
     font-size: 0.86em;
-    line-height: 1.8;
+    line-height: 1.85;
     white-space: pre-wrap;
     word-break: break-word;
+    -webkit-overflow-scrolling: touch;
+}
+
+.sf-reader-body.is-empty {
+    opacity: 0.5;
 }
 
 .sf-empty {
@@ -564,15 +774,42 @@ body.sf-modal-open {
     line-height: 1.7;
 }
 
+/* 页脚用 grid：主参数区吃掉剩余宽度，提示和导出按钮各自按内容宽 */
 .sf-modal-foot {
-    display: flex;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
     align-items: center;
     gap: 10px;
     padding: 10px 14px;
     border-top: 1px solid var(--sf-line);
-    flex-wrap: wrap;
     flex: none;
     background: var(--sf-surface-low);
+}
+
+.sf-foot-main {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    min-width: 0;
+}
+
+.sf-foot-act {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+
+#sf_modal_export {
+    white-space: nowrap;
+    margin: 0;
+    padding: 7px 16px;
+    border-radius: var(--sf-radius-sm);
+}
+
+.sf-foot-toggle {
+    display: none;
 }
 
 .sf-foot-label {
@@ -581,6 +818,8 @@ body.sf-modal-open {
     gap: 6px;
     font-size: 0.82em;
     margin: 0;
+    white-space: nowrap;
+    flex: none;
 }
 
 .sf-foot-label select {
@@ -930,33 +1169,50 @@ body.sf-modal-open {
         box-shadow: none;
     }
 
+    /* 标题一行（右边挂个 × 关闭），操作按钮一行三个 */
     .sf-modal-head {
-        padding: calc(8px + env(safe-area-inset-top)) 10px 8px;
-        gap: 6px;
+        position: relative;
+        padding: calc(8px + env(safe-area-inset-top)) 12px 8px;
+        gap: 8px;
         flex-direction: column;
         align-items: stretch;
+        flex-wrap: nowrap;
+    }
+
+    .sf-modal-head > b {
+        padding-right: 46px;
+        line-height: 1.5;
     }
 
     .sf-modal-actions {
         width: 100%;
         display: grid;
-        grid-template-columns: 1fr 1fr;
+        grid-template-columns: 1.35fr 0.72fr 1.15fr;
         gap: 6px;
     }
 
-    /* 只有一个按钮的弹窗（导入设置）别被拉成半宽，靠右收着就行 */
+    /* 只有一个按钮的弹窗（导入设置）：取消挂到标题右边，省一整行 */
     .sf-modal-actions.sf-actions-single {
+        position: absolute;
+        top: calc(4px + env(safe-area-inset-top));
+        right: 10px;
+        width: auto;
         display: flex;
         justify-content: flex-end;
     }
 
     .sf-modal-actions.sf-actions-single > .sf-btn-sm {
         width: auto;
-        min-width: 88px;
+        min-width: 76px;
+        min-height: 38px;
         flex: 0 0 auto;
     }
 
-    /* 四个按钮 2×2 排，用 grid 而不是 flex-basis，避免被 padding 撑破 */
+    .sf-imp-box .sf-modal-head > b,
+    .sf-theme-box .sf-modal-head > b {
+        padding-right: 96px;
+    }
+
     .sf-modal-actions > .sf-btn-sm,
     .sf-modal-actions > label.sf-btn-sm {
         box-sizing: border-box;
@@ -968,60 +1224,259 @@ body.sf-modal-open {
         align-items: center;
         justify-content: center;
         text-align: center;
-        font-size: 0.8em;
-        padding: 8px 7px;
+        font-size: 0.76em;
+        padding: 8px 4px;
         white-space: nowrap;
+    }
+
+    .sf-close-btn,
+    #sf_close {
+        position: absolute;
+        top: calc(4px + env(safe-area-inset-top));
+        right: 8px;
+        width: 40px;
+        height: 40px;
+        min-width: 40px;
+        min-height: 40px;
+        padding: 0;
+        font-size: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+    }
+
+    .sf-close-btn::before,
+    #sf_close::before {
+        content: "✕";
+        font-size: 15px;
+        line-height: 1;
     }
 
     .sf-modal-body {
         flex-direction: column;
     }
 
+    /* 书库列表横着排一条，把竖着的空间全让给幕列表 */
     .sf-list-pane {
         width: 100%;
-        max-height: 26dvh;
+        max-height: none;
         flex: none;
         border-right: none;
         border-bottom: 1px solid var(--sf-line);
+    }
+
+    .sf-pane-title {
+        display: none;
+    }
+
+    .sf-list {
+        flex-direction: row;
+        overflow-x: auto;
+        overflow-y: hidden;
+        padding: 8px 10px;
+        gap: 8px;
         -webkit-overflow-scrolling: touch;
+        scrollbar-width: none;
+    }
+
+    .sf-list::-webkit-scrollbar {
+        display: none;
     }
 
     .sf-item {
-        padding: 11px 12px;
+        flex: 0 0 auto;
+        min-width: 46%;
+        max-width: 82%;
+        padding: 8px 12px;
     }
 
+    .sf-item-name {
+        font-size: 0.86em;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+
+    .sf-item-sub {
+        font-size: 0.72em;
+        margin-top: 2px;
+    }
+
+    /* 中间：结构信息收紧，幕列表吃满剩余高度 */
     .sf-detail {
-        padding: 12px 12px 24px;
-    }
-
-    .sf-detail-pane {
+        flex: 1 1 auto;
+        min-height: 0;
         -webkit-overflow-scrolling: touch;
     }
 
-    /* 手机上幕列表给足高度，正文预览可滚 */
-    .sf-scenes {
-        max-height: 34dvh;
+    .sf-detail-head {
+        padding: 10px 12px 0;
+    }
+
+    .sf-detail-name {
+        font-size: 0.96em;
+        margin-bottom: 6px;
+    }
+
+    .sf-chips {
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        margin-bottom: 8px;
+        scrollbar-width: none;
+    }
+
+    .sf-chips::-webkit-scrollbar {
+        display: none;
+    }
+
+    .sf-chip {
+        font-size: 0.72em;
+        padding: 3px 9px;
+    }
+
+    /* 没异常就别占一行地方 */
+    .sf-ok {
+        display: none;
+    }
+
+    .sf-fold {
+        margin: 8px 12px 0;
+    }
+
+    .sf-fold > summary {
+        padding: 9px 10px;
+        min-height: 38px;
+    }
+
+    .sf-scene-bar {
+        margin-top: 8px;
+        padding: 8px 12px;
+    }
+
+    .sf-scene-search .text_pole {
+        font-size: 16px; /* iOS 聚焦不放大页面 */
+        min-height: 38px;
     }
 
     .sf-scene {
-        min-height: 44px;
-        padding: 9px 10px;
-        font-size: 0.86em;
+        min-height: 46px;
+        padding: 8px 12px;
+        font-size: 0.88em;
+        gap: 8px;
     }
 
     .sf-scene-no {
         min-width: 2.4em;
     }
 
-    .sf-reader-body {
-        max-height: 32dvh;
-        font-size: 0.9em;
-        line-height: 1.85;
+    .sf-scene-group {
+        padding: 10px 12px 5px;
     }
 
+    /* 正文：没选幕就整条不占地方；选了就升起来，列表照样在上面可点 */
+    .sf-reader-pane {
+        width: 100%;
+        flex: none;
+        border-left: none;
+        border-top: 1px solid var(--sf-line);
+        background: var(--sf-bg);
+        box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.14);
+    }
+
+    .sf-reader-pane:not(.has-scene) {
+        display: none;
+    }
+
+    .sf-reader-head {
+        padding: 6px 10px;
+        min-height: 46px;
+    }
+
+    .sf-reader-toggle {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 34px;
+        height: 34px;
+    }
+
+    .sf-reader-no {
+        font-size: 0.7em;
+    }
+
+    .sf-reader-name {
+        font-size: 0.86em;
+    }
+
+    .sf-reader-nav .menu_button {
+        min-width: 38px;
+        min-height: 34px;
+    }
+
+    .sf-reader-meta,
+    .sf-reader-body {
+        display: none;
+    }
+
+    .sf-reader-pane.is-open {
+        height: 38dvh;
+        min-height: 210px;
+    }
+
+    .sf-reader-pane.is-open .sf-reader-meta {
+        display: block;
+        padding: 0 14px 2px;
+    }
+
+    .sf-reader-pane.is-open .sf-reader-body {
+        display: block;
+        padding: 6px 14px calc(16px + env(safe-area-inset-bottom));
+        font-size: 0.92em;
+        line-height: 1.9;
+    }
+
+    /* 页脚：默认只留「导出设置 + 导出」，其余折起来 */
     .sf-modal-foot {
+        display: flex;
+        align-items: center;
         padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
         gap: 8px;
+        flex-wrap: wrap;
+    }
+
+    .sf-foot-toggle {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex: none;
+        min-height: 40px;
+        padding: 0 12px;
+        border-radius: var(--sf-radius-sm);
+        border: 1px solid var(--sf-line);
+        background: var(--sf-surface);
+        color: var(--sf-fg);
+        font-size: 0.78em;
+        cursor: pointer;
+    }
+
+    .sf-foot-toggle[aria-expanded="true"] {
+        background: var(--sf-surface-hi);
+        border-color: var(--sf-accent);
+    }
+
+    .sf-foot-main {
+        display: none;
+    }
+
+    .sf-modal-foot.sf-foot-open .sf-foot-main {
+        display: flex;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 8px;
+        flex: 1 1 100%;
+        order: -1;
+        padding-bottom: 8px;
+        border-bottom: 1px solid var(--sf-line);
     }
 
     .sf-foot-label {
@@ -1032,23 +1487,62 @@ body.sf-modal-open {
     .sf-foot-label select {
         max-width: none;
         flex: 1;
+        min-height: 38px;
+        font-size: 16px;
+    }
+
+    .sf-foot-range {
+        flex-wrap: wrap;
+        gap: 6px;
+    }
+
+    .sf-foot-range input {
+        width: 64px;
+        min-height: 36px;
+        font-size: 16px;
+    }
+
+    .sf-foot-act {
+        flex: 1;
+        min-width: 0;
+        margin-left: 0;
+        gap: 8px;
     }
 
     .sf-foot-hint {
-        flex: 1 1 100%;
+        flex: 1;
+        min-width: 0;
+        font-size: 0.72em;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
     }
 
     #sf_modal_export {
-        flex: 1 1 100%;
-        min-height: 44px;
+        flex: none;
+        min-height: 40px;
+        padding: 0 14px;
+        font-size: 0.86em;
     }
 
     .sf-imp-box,
     .sf-rules-box {
         width: 100%;
-        height: auto;
+        height: 100%;
         max-height: 100%;
         border-radius: 0;
+    }
+
+    /* 目录预览吃满剩下的高度，多翻几章再决定导不导 */
+    .sf-imp-box .sf-imp-body {
+        flex: 1;
+        min-height: 0;
+    }
+
+    .sf-imp-box .sf-imp-toc {
+        flex: 1 1 auto;
+        min-height: 120px;
+        max-height: none;
     }
 
     .sf-imp-body {
