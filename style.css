@@ -452,3 +452,109 @@ body.sf-modal-open {
         flex: 1 1 100%;
     }
 }
+
+/* ── 导入设置弹窗 ───────────────────────────────────────────────────────── */
+.sf-imp-box {
+    width: min(560px, 94vw);
+    height: auto;
+    max-height: min(88dvh, 760px);
+}
+
+.sf-imp-body {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 14px 16px;
+    overflow-y: auto;
+    min-height: 0;
+}
+
+.sf-imp-file {
+    font-size: 0.8em;
+    opacity: 0.7;
+    word-break: break-all;
+    line-height: 1.5;
+}
+
+.sf-imp-field {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-size: 0.82em;
+}
+
+.sf-imp-field > span {
+    opacity: 0.75;
+}
+
+.sf-imp-field select,
+.sf-imp-field input {
+    width: 100%;
+    box-sizing: border-box;
+}
+
+.sf-imp-range {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 1em;
+}
+
+.sf-imp-range input {
+    width: 82px;
+    flex: 0 0 auto;
+    text-align: center;
+}
+
+.sf-imp-range .sf-btn-sm {
+    margin-left: auto;
+    flex: 0 0 auto;
+}
+
+.sf-imp-preview {
+    font-size: 0.8em;
+    line-height: 1.7;
+    padding: 9px 11px;
+    border-radius: 7px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.14));
+    background: rgba(127, 127, 127, 0.08);
+    word-break: break-all;
+}
+
+.sf-imp-preview.is-error {
+    color: #e05555;
+    border-color: #e05555;
+}
+
+.sf-imp-preview.is-warn {
+    color: #d99a2b;
+    border-color: #d99a2b;
+}
+
+.sf-imp-tip {
+    opacity: 0.85;
+}
+
+.sf-imp-hint {
+    font-size: 0.76em;
+    opacity: 0.6;
+    line-height: 1.6;
+}
+
+@media (max-width: 760px) {
+    .sf-imp-box {
+        width: 100%;
+        height: auto;
+        max-height: 100%;
+        border-radius: 0;
+    }
+
+    .sf-imp-body {
+        padding: 12px;
+    }
+}
+
+.sf-imp-sep {
+    opacity: 0.6;
+    padding: 0 2px;
+}

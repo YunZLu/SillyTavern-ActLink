@@ -21,7 +21,34 @@ const state = {
     pack: null,
     scope: '',
     sceneIndex: -1,
+    titleMode: 'none',
+    importRule: 'auto',
+    importCustomRule: '',
+    importFrom: '',
+    importTo: '',
+    importRaw: '',
+    importName: '',
+    importFileLabel: '',
 };
+
+// 分章规则预设，对齐 Legado TxtTocRule / TRNovel 那套社区做法：先试「自动」，不合适再换一条更窄的。
+// rule 为空 = 走 importer 内置的自动检测（含分卷、序章、Chapter N 等）。
+const CHAP_RULES = [
+    { id: 'auto', name: '自动检测（推荐）', rule: '' },
+    { id: 'digits', name: '第N章（阿拉伯数字）', rule: '^\\s*第\\s*[0-9０-９]+\\s*[章节回话幕]' },
+    { id: 'cn', name: '第N章（中文数字）', rule: '^\\s*第[零〇一二三四五六七八九十百千万两]+\\s*[章节回话幕]' },
+    { id: 'mixed', name: '第N章/节/回/话（中英数字混排）', rule: '^\\s*第[零〇一二三四五六七八九十百千万两0-9]+\\s*[章节回话]' },
+    { id: 'plain', name: '第N话（日式/无「章」字）', rule: '^\\s*第[0-9]+\\s*[话話幕回]' },
+    { id: 'volume', name: '只按分卷切（第N卷/部/篇）', rule: '^\\s*第[零〇一二三四五六七八九十百千0-9]+\\s*[卷部篇集]' },
+    { id: 'english', name: 'Chapter N（英文）', rule: '^\\s*(?:Chapter|Episode)\\s+[0-9]+' },
+    { id: 'custom', name: '自定义正则…', rule: null },
+];
+
+const TITLE_MODES = [
+    { id: 'none', name: '不加标题（只正文）' },
+    { id: 'full', name: '加完整标题（第28章 强化“吸掌”）' },
+    { id: 'bare', name: '加标题但去掉编号（强化“吸掌”）' },
+];
 
 // ── 小工具 ──────────────────────────────────────────────────────────────────
 
@@ -121,6 +148,9 @@ function injectDrawer() {
                 <select id="sf_corpus" class="text_pole" title="选择书库"></select>
             </div>
             <div id="sf_meta" class="sf-meta">加载中…</div>
+            <div class="sf-row">
+                <select id="sf_title_mode" class="text_pole" title="导出到聊天时，每层楼第一行写什么"></select>
+            </div>
             <button type="button" id="sf_open_manager" class="menu_button sf-btn">打开书库管理面板</button>
             <button type="button" id="sf_export" class="menu_button sf-btn sf-btn-primary">导出当前幕到聊天记录</button>
             <div id="sf_status" class="sf-status"></div>
@@ -128,10 +158,16 @@ function injectDrawer() {
     </div>`;
     $('#extensions_settings2').append(html);
 
+    renderTitleModes();
     $('#sf_corpus').on('change', async function () {
         state.corpusId = String($(this).val() || '');
         persistSettings();
         await loadCurrentPack();
+    });
+    $('#sf_title_mode').on('change', function () {
+        state.titleMode = String($(this).val() || 'none');
+        persistSettings();
+        renderTitleModes();
     });
     $('#sf_open_manager').on('click', () => openManager());
     $('#sf_export').on('click', () => runExport(''));
@@ -140,14 +176,47 @@ function injectDrawer() {
 function loadSettings() {
     const settings = ctxOf().extensionSettings;
     if (!settings[MODULE_KEY]) settings[MODULE_KEY] = {};
-    state.corpusId = String(settings[MODULE_KEY].corpusId || '');
+    const s = settings[MODULE_KEY];
+    state.corpusId = String(s.corpusId || '');
+    state.titleMode = TITLE_MODES.some((m) => m.id === s.titleMode) ? s.titleMode : 'none';
+    state.importRule = CHAP_RULES.some((r) => r.id === s.importRule) ? s.importRule : 'auto';
+    state.importCustomRule = String(s.importCustomRule || '');
 }
 
 function persistSettings() {
     const ctx = ctxOf();
     if (!ctx.extensionSettings[MODULE_KEY]) ctx.extensionSettings[MODULE_KEY] = {};
-    ctx.extensionSettings[MODULE_KEY].corpusId = state.corpusId;
+    const s = ctx.extensionSettings[MODULE_KEY];
+    s.corpusId = state.corpusId;
+    s.titleMode = state.titleMode;
+    s.importRule = state.importRule;
+    s.importCustomRule = state.importCustomRule;
     ctx.saveSettingsDebounced();
+}
+
+/** 当前选中的分章规则（自定义时返回输入框里的正则）。 */
+function currentChapRule() {
+    const preset = CHAP_RULES.find((r) => r.id === state.importRule) || CHAP_RULES[0];
+    return preset.rule === null ? state.importCustomRule : preset.rule;
+}
+
+/** 去掉「第28章 」这类编号前缀，只留标题本体。 */
+function bareTitle(title) {
+    const t = String(title || '');
+    const stripped = t.replace(/^\s*第\s*[0-9０-９零〇一二三四五六七八九十百千万两]+\s*[章节回话幕話]\s*[、,，.。:：\-—·]?\s*/, '').trim();
+    return stripped || t;
+}
+
+/** 按当前「楼层标题」设置拼一层楼的内容。 */
+function floorText(scene) {
+    if (state.titleMode === 'full') return `${scene.title}\n\n${scene.text}`;
+    if (state.titleMode === 'bare') return `${bareTitle(scene.title)}\n\n${scene.text}`;
+    return scene.text;
+}
+
+function renderTitleModes() {
+    const opts = TITLE_MODES.map((m) => `<option value="${esc(m.id)}"${m.id === state.titleMode ? ' selected' : ''}>${esc(m.name)}</option>`).join('');
+    $('#sf_title_mode, #sf_title_mode_m, #sf_imp_title').html(opts);
 }
 
 // ── 书库管理面板 ────────────────────────────────────────────────────────────
@@ -182,6 +251,9 @@ function openManager() {
                 <label class="sf-foot-label">导出范围
                     <select id="sf_scope" class="text_pole"></select>
                 </label>
+                <label class="sf-foot-label">楼层标题
+                    <select id="sf_title_mode_m" class="text_pole"></select>
+                </label>
                 <button type="button" id="sf_modal_export" class="menu_button sf-btn-primary">导出到聊天记录</button>
                 <span id="sf_foot_hint" class="sf-foot-hint"></span>
             </div>
@@ -203,8 +275,14 @@ function openManager() {
         state.scope = String($(this).val() || '');
         renderExportHint();
     });
+    $('#sf_title_mode_m').on('change', function () {
+        state.titleMode = String($(this).val() || 'none');
+        persistSettings();
+        renderTitleModes();
+    });
     $('#sf_modal_export').on('click', () => runExport(state.scope));
 
+    renderTitleModes();
     renderManager();
 }
 
@@ -312,6 +390,7 @@ function renderDetail() {
 
 // ── 导入 ────────────────────────────────────────────────────────────────────
 
+/** 只负责读文件，读完交给导入设置弹窗（选规则 / 范围 / 楼层标题）。 */
 async function importFile(file) {
     const lower = file.name.toLowerCase();
     const name = file.name.replace(/\.[^.]+$/, '');
@@ -327,12 +406,173 @@ async function importFile(file) {
         }
         if (!rawText.trim()) throw new Error('文件里没读到正文，可能是编码或格式问题');
 
-        const corpusId = makeCorpusId(name);
-        if (state.corpora.some((c) => c.id === corpusId) && !confirm(`已存在同名书库「${name}」，覆盖吗？`)) {
+        state.importRaw = rawText;
+        state.importName = name;
+        const mb = file.size / 1024 / 1024;
+        const sizeLabel = mb >= 1 ? `${mb.toFixed(1)} MB` : `${Math.max(1, Math.round(file.size / 1024))} KB`;
+        state.importFileLabel = `${file.name} · ${sizeLabel} · ${fmtChars(rawText.length)}`;
+        state.importFrom = '';
+        state.importTo = '';
+        $('#sf_status').text('');
+        openImportDialog();
+    } catch (err) {
+        toast('error', String(err?.message || err));
+        $('#sf_status').text(`导入失败：${err?.message || err}`);
+    }
+}
+
+let importPreviewTimer = 0;
+
+function closeImportDialog() {
+    clearTimeout(importPreviewTimer);
+    $('#sf_import').remove();
+}
+
+function openImportDialog() {
+    if ($('#sf_import').length) $('#sf_import').remove();
+    const ruleOpts = CHAP_RULES.map((r) => `<option value="${esc(r.id)}"${r.id === state.importRule ? ' selected' : ''}>${esc(r.name)}</option>`).join('');
+    const html = `
+    <div id="sf_import" class="sf-modal">
+        <div class="sf-modal-box sf-imp-box">
+            <div class="sf-modal-head">
+                <b>导入新书库</b>
+                <div class="sf-modal-actions">
+                    <button type="button" id="sf_imp_cancel" class="menu_button sf-btn-sm">取消</button>
+                </div>
+            </div>
+            <div class="sf-imp-body">
+                <div class="sf-imp-file">${esc(state.importFileLabel)}</div>
+                <label class="sf-imp-field">
+                    <span>分章规则</span>
+                    <select id="sf_imp_rule" class="text_pole">${ruleOpts}</select>
+                </label>
+                <label class="sf-imp-field" id="sf_imp_custom_wrap">
+                    <span>自定义正则</span>
+                    <input id="sf_imp_custom" class="text_pole" type="text" spellcheck="false" placeholder="^\\s*第[0-9]+\\s*章" value="${esc(state.importCustomRule)}" />
+                </label>
+                <div id="sf_imp_preview" class="sf-imp-preview"></div>
+                <div class="sf-imp-field">
+                    <span>章节范围</span>
+                    <div class="sf-imp-range">
+                        第 <input id="sf_imp_from" class="text_pole" type="number" min="0" placeholder="起" /> 章
+                        <span class="sf-imp-sep">至</span>
+                        第 <input id="sf_imp_to" class="text_pole" type="number" min="0" placeholder="止" /> 章
+                        <button type="button" id="sf_imp_all" class="menu_button sf-btn-sm">全部</button>
+                    </div>
+                </div>
+                <label class="sf-imp-field">
+                    <span>楼层标题</span>
+                    <select id="sf_imp_title" class="text_pole"></select>
+                </label>
+                <div class="sf-imp-hint">范围留空 = 整本；填了范围就只把这几章切进书库。「楼层标题」决定导出到聊天时每层第一行写什么。</div>
+            </div>
+            <div class="sf-modal-foot">
+                <button type="button" id="sf_imp_ok" class="menu_button sf-btn-primary">开始导入</button>
+                <span id="sf_imp_hint" class="sf-foot-hint"></span>
+            </div>
+        </div>
+    </div>`;
+    $('body').append(html);
+    renderTitleModes();
+    $('#sf_imp_from').val(state.importFrom);
+    $('#sf_imp_to').val(state.importTo);
+
+    const syncCustom = () => $('#sf_imp_custom_wrap').toggle(state.importRule === 'custom');
+    syncCustom();
+
+    $('#sf_imp_cancel').on('click', closeImportDialog);
+    $('#sf_import').on('click', (e) => { if (e.target.id === 'sf_import') closeImportDialog(); });
+    $('#sf_imp_rule').on('change', function () {
+        state.importRule = String($(this).val() || 'auto');
+        persistSettings();
+        syncCustom();
+        runImportPreview();
+    });
+    $('#sf_imp_custom').on('input', function () {
+        state.importCustomRule = String($(this).val() || '');
+        persistSettings();
+        clearTimeout(importPreviewTimer);
+        importPreviewTimer = setTimeout(runImportPreview, 400);
+    });
+    $('#sf_imp_from, #sf_imp_to').on('change input', function () {
+        state.importFrom = String($('#sf_imp_from').val() || '');
+        state.importTo = String($('#sf_imp_to').val() || '');
+        clearTimeout(importPreviewTimer);
+        importPreviewTimer = setTimeout(runImportPreview, 300);
+    });
+    $('#sf_imp_all').on('click', function () {
+        state.importFrom = '';
+        state.importTo = '';
+        $('#sf_imp_from, #sf_imp_to').val('');
+        runImportPreview();
+    });
+    $('#sf_imp_title').on('change', function () {
+        state.titleMode = String($(this).val() || 'none');
+        persistSettings();
+        renderTitleModes();
+    });
+    $('#sf_imp_ok').on('click', confirmImport);
+
+    runImportPreview();
+}
+
+/** 用 dryRun 只跑「切分 → 命中章节」，不动正文，用来给下拉框做即时预览。 */
+async function runImportPreview() {
+    const $box = $('#sf_imp_preview');
+    if (!$box.length) return;
+    $box.removeClass('is-error is-warn').text('正在匹配章节…');
+    await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+    if (!$('#sf_imp_preview').length) return;
+
+    try {
+        const res = importer.buildNovelCorpusInBrowser({
+            rawText: state.importRaw,
+            name: state.importName,
+            dryRun: true,
+            chapRule: currentChapRule(),
+            chapRange: { from: state.importFrom, to: state.importTo },
+        });
+        const p = res.preview;
+        if (!p.chapters) {
+            $box.addClass('is-error').html('没匹配到任何章节 —— 换一条规则，或检查自定义正则是否写错。');
+            $('#sf_imp_hint').text('0 章，无法导入');
+            $('#sf_imp_ok').prop('disabled', true);
             return;
         }
+        const lines = [
+            `命中 <b>${p.chapters}</b> 章 · ${fmtChars(p.chars)}`,
+            `首章 ${esc(p.firstTitle)}`,
+            `末章 ${esc(p.lastTitle)}`,
+        ];
+        if (p.chapters === 1) {
+            $box.addClass('is-warn');
+            lines.push('<span class="sf-imp-tip">只切出 1 章，规则可能太窄（整本会变成一章）。</span>');
+        }
+        $box.html(lines.join('<br>'));
+        $('#sf_imp_ok').prop('disabled', false);
+        $('#sf_imp_hint').text(`将写入书库：${p.chapters} 章`);
+    } catch (err) {
+        $box.addClass('is-error').text(String(err?.message || err));
+        $('#sf_imp_hint').text('规则不可用');
+        $('#sf_imp_ok').prop('disabled', true);
+    }
+}
 
-        const pack = importer.buildNovelCorpusInBrowser({ rawText, corpusId, name });
+async function confirmImport() {
+    const name = state.importName;
+    const corpusId = makeCorpusId(name);
+    if (state.corpora.some((c) => c.id === corpusId) && !confirm(`已存在同名书库「${name}」，覆盖吗？`)) {
+        return;
+    }
+    $('#sf_imp_hint').text('正在切分…');
+    try {
+        const pack = importer.buildNovelCorpusInBrowser({
+            rawText: state.importRaw,
+            corpusId,
+            name,
+            chapRule: currentChapRule(),
+            chapRange: { from: state.importFrom, to: state.importTo },
+        });
         const report = importer.inspectCorpusStructure(pack);
         if (report.severity === 'error') {
             const first = report.warnings.find((w) => w.level === 'error');
@@ -343,11 +583,12 @@ async function importFile(file) {
         state.corpusId = corpusId;
         persistSettings();
         await refreshCorpora();
+        closeImportDialog();
         renderManager();
         toast('success', `已切分「${name}」：${report.arcCount} 篇 / ${report.sceneCount} 幕`);
     } catch (err) {
         toast('error', String(err?.message || err));
-        $('#sf_status').text(`导入失败：${err?.message || err}`);
+        $('#sf_imp_hint').text(`导入失败：${err?.message || err}`);
     }
 }
 
@@ -399,7 +640,7 @@ async function runExport(scope) {
         is_user: false,
         is_system: false,
         send_date: new Date(now + i * 1000).toISOString(),
-        mes: s.text,
+        mes: floorText(s),
         extra: {},
     }));
     const fileName = `${charName} - ${humanizedDateTime(now)}`;
