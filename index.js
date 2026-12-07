@@ -9,6 +9,7 @@
  */
 import * as importer from './lib/importer.js';
 import * as store from './lib/store.js';
+import * as rulesLib from './lib/rules.js';
 import { flattenScenes, listVolumes } from './lib/scenes.js';
 
 const ctxOf = () => window.SillyTavern.getContext();
@@ -22,27 +23,13 @@ const state = {
     scope: '',
     sceneIndex: -1,
     titleMode: 'none',
-    importRule: 'auto',
-    importCustomRule: '',
+    rules: [],
     importFrom: '',
     importTo: '',
     importRaw: '',
     importName: '',
     importFileLabel: '',
 };
-
-// 分章规则预设，对齐 Legado TxtTocRule / TRNovel 那套社区做法：先试「自动」，不合适再换一条更窄的。
-// rule 为空 = 走 importer 内置的自动检测（含分卷、序章、Chapter N 等）。
-const CHAP_RULES = [
-    { id: 'auto', name: '自动检测（推荐）', rule: '' },
-    { id: 'digits', name: '第N章（阿拉伯数字）', rule: '^\\s*第\\s*[0-9０-９]+\\s*[章节回话幕]' },
-    { id: 'cn', name: '第N章（中文数字）', rule: '^\\s*第[零〇一二三四五六七八九十百千万两]+\\s*[章节回话幕]' },
-    { id: 'mixed', name: '第N章/节/回/话（中英数字混排）', rule: '^\\s*第[零〇一二三四五六七八九十百千万两0-9]+\\s*[章节回话]' },
-    { id: 'plain', name: '第N话（日式/无「章」字）', rule: '^\\s*第[0-9]+\\s*[话話幕回]' },
-    { id: 'volume', name: '只按分卷切（第N卷/部/篇）', rule: '^\\s*第[零〇一二三四五六七八九十百千0-9]+\\s*[卷部篇集]' },
-    { id: 'english', name: 'Chapter N（英文）', rule: '^\\s*(?:Chapter|Episode)\\s+[0-9]+' },
-    { id: 'custom', name: '自定义正则…', rule: null },
-];
 
 const TITLE_MODES = [
     { id: 'none', name: '不加标题（只正文）' },
@@ -179,8 +166,7 @@ function loadSettings() {
     const s = settings[MODULE_KEY];
     state.corpusId = String(s.corpusId || '');
     state.titleMode = TITLE_MODES.some((m) => m.id === s.titleMode) ? s.titleMode : 'none';
-    state.importRule = CHAP_RULES.some((r) => r.id === s.importRule) ? s.importRule : 'auto';
-    state.importCustomRule = String(s.importCustomRule || '');
+    state.rules = rulesLib.mergeWithBuiltin(s.chapRules);
 }
 
 function persistSettings() {
@@ -189,15 +175,13 @@ function persistSettings() {
     const s = ctx.extensionSettings[MODULE_KEY];
     s.corpusId = state.corpusId;
     s.titleMode = state.titleMode;
-    s.importRule = state.importRule;
-    s.importCustomRule = state.importCustomRule;
+    s.chapRules = state.rules.map((r) => ({ id: r.id, name: r.name, rule: r.rule, enable: !!r.enable, source: r.source }));
     ctx.saveSettingsDebounced();
 }
 
-/** 当前选中的分章规则（自定义时返回输入框里的正则）。 */
-function currentChapRule() {
-    const preset = CHAP_RULES.find((r) => r.id === state.importRule) || CHAP_RULES[0];
-    return preset.rule === null ? state.importCustomRule : preset.rule;
+/** 当前启用的规则组（交给 importer 取并集）。 */
+function currentChapRules() {
+    return rulesLib.activeRules(state.rules);
 }
 
 /** 去掉「第28章 」这类编号前缀，只留标题本体。 */
@@ -430,7 +414,6 @@ function closeImportDialog() {
 
 function openImportDialog() {
     if ($('#sf_import').length) $('#sf_import').remove();
-    const ruleOpts = CHAP_RULES.map((r) => `<option value="${esc(r.id)}"${r.id === state.importRule ? ' selected' : ''}>${esc(r.name)}</option>`).join('');
     const html = `
     <div id="sf_import" class="sf-modal">
         <div class="sf-modal-box sf-imp-box">
@@ -442,14 +425,13 @@ function openImportDialog() {
             </div>
             <div class="sf-imp-body">
                 <div class="sf-imp-file">${esc(state.importFileLabel)}</div>
-                <label class="sf-imp-field">
+                <div class="sf-imp-field">
                     <span>分章规则</span>
-                    <select id="sf_imp_rule" class="text_pole">${ruleOpts}</select>
-                </label>
-                <label class="sf-imp-field" id="sf_imp_custom_wrap">
-                    <span>自定义正则</span>
-                    <input id="sf_imp_custom" class="text_pole" type="text" spellcheck="false" placeholder="^\\s*第[0-9]+\\s*章" value="${esc(state.importCustomRule)}" />
-                </label>
+                    <div class="sf-imp-rulebar">
+                        <span id="sf_imp_rule_summary" class="sf-imp-rulesum"></span>
+                        <button type="button" id="sf_imp_rules" class="menu_button sf-btn-sm">管理规则…</button>
+                    </div>
+                </div>
                 <div id="sf_imp_preview" class="sf-imp-preview"></div>
                 <div class="sf-imp-field">
                     <span>章节范围</span>
@@ -474,26 +456,13 @@ function openImportDialog() {
     </div>`;
     $('body').append(html);
     renderTitleModes();
+    renderRuleSummary();
     $('#sf_imp_from').val(state.importFrom);
     $('#sf_imp_to').val(state.importTo);
 
-    const syncCustom = () => $('#sf_imp_custom_wrap').toggle(state.importRule === 'custom');
-    syncCustom();
-
     $('#sf_imp_cancel').on('click', closeImportDialog);
     $('#sf_import').on('click', (e) => { if (e.target.id === 'sf_import') closeImportDialog(); });
-    $('#sf_imp_rule').on('change', function () {
-        state.importRule = String($(this).val() || 'auto');
-        persistSettings();
-        syncCustom();
-        runImportPreview();
-    });
-    $('#sf_imp_custom').on('input', function () {
-        state.importCustomRule = String($(this).val() || '');
-        persistSettings();
-        clearTimeout(importPreviewTimer);
-        importPreviewTimer = setTimeout(runImportPreview, 400);
-    });
+    $('#sf_imp_rules').on('click', () => openRulesDialog());
     $('#sf_imp_from, #sf_imp_to').on('change input', function () {
         state.importFrom = String($('#sf_imp_from').val() || '');
         state.importTo = String($('#sf_imp_to').val() || '');
@@ -516,6 +485,141 @@ function openImportDialog() {
     runImportPreview();
 }
 
+function renderRuleSummary() {
+    const on = state.rules.filter((r) => r.enable);
+    const names = on.map((r) => r.name);
+    const text = names.length
+        ? `${names.slice(0, 3).join(' + ')}${names.length > 3 ? ` 等 ${names.length} 条` : ''}`
+        : '没有启用任何规则';
+    $('#sf_imp_rule_summary').text(text).toggleClass('is-warn', !names.length);
+}
+
+// ── 分章规则管理 ────────────────────────────────────────────────────────────
+
+function closeRulesDialog() {
+    $('#sf_rules').remove();
+}
+
+function openRulesDialog() {
+    if ($('#sf_rules').length) return;
+    const html = `
+    <div id="sf_rules" class="sf-modal">
+        <div class="sf-modal-box sf-imp-box sf-rules-box">
+            <div class="sf-modal-head">
+                <b>分章规则</b>
+                <div class="sf-modal-actions">
+                    <label class="menu_button sf-btn-sm" title="导入 Legado TxtTocRule 的 .json，或一行一条正则的 .txt">
+                        导入规则
+                        <input id="sf_rules_file" type="file" accept=".json,.txt,.text" hidden />
+                    </label>
+                    <button type="button" id="sf_rules_export" class="menu_button sf-btn-sm">导出</button>
+                    <button type="button" id="sf_rules_reset" class="menu_button sf-btn-sm">恢复内置</button>
+                    <button type="button" id="sf_rules_close" class="menu_button sf-btn-sm">关闭</button>
+                </div>
+            </div>
+            <div class="sf-imp-body sf-rules-body">
+                <div id="sf_rules_list" class="sf-rules-list"></div>
+                <div class="sf-rule-add">
+                    <input id="sf_rule_name" class="text_pole" type="text" placeholder="规则名（可空）" />
+                    <input id="sf_rule_re" class="text_pole sf-rule-re-input" type="text" spellcheck="false" placeholder="正则，例如 ^第[0-9]+话" />
+                    <button type="button" id="sf_rule_add" class="menu_button sf-btn-sm">添加</button>
+                </div>
+                <div id="sf_rules_msg" class="sf-imp-hint">勾选的规则取并集：任意一条命中就算章节标题。导入的规则不再套用「引号/句号=散文」的保守拦截。</div>
+            </div>
+        </div>
+    </div>`;
+    $('body').append(html);
+    renderRulesList();
+
+    $('#sf_rules_close').on('click', closeRulesDialog);
+    $('#sf_rules').on('click', (e) => { if (e.target.id === 'sf_rules') closeRulesDialog(); });
+    $('#sf_rules_reset').on('click', function () {
+        if (!confirm('恢复成内置规则（自定义与导入的规则会被清掉），继续吗？')) return;
+        state.rules = rulesLib.mergeWithBuiltin(null);
+        persistSettings();
+        renderRulesList();
+        afterRulesChanged();
+    });
+    $('#sf_rules_export').on('click', function () {
+        const blob = new Blob([rulesLib.serializeRulePack(state.rules)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'sceneforge-chap-rules.json';
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+    });
+    $('#sf_rules_file').on('change', async function () {
+        const file = this.files?.[0];
+        this.value = '';
+        if (!file) return;
+        try {
+            const res = rulesLib.parseRulePack(await file.text());
+            if (!res.rules.length) {
+                $('#sf_rules_msg').text(res.errors.join('；') || '没有解析出任何规则');
+                return;
+            }
+            state.rules = state.rules.concat(res.rules);
+            persistSettings();
+            renderRulesList();
+            afterRulesChanged();
+            $('#sf_rules_msg').text(`已导入 ${res.rules.length} 条规则${res.errors.length ? `，${res.errors.length} 条被跳过：${res.errors.join('；')}` : ''}`);
+        } catch (err) {
+            $('#sf_rules_msg').text(`导入失败：${err?.message || err}`);
+        }
+    });
+    $('#sf_rule_add').on('click', function () {
+        const rule = String($('#sf_rule_re').val() || '').trim();
+        if (!rule) { $('#sf_rules_msg').text('先填一条正则'); return; }
+        if (rulesLib.compileRule(rule) === null) { $('#sf_rules_msg').text('正则无效，检查一下括号和转义'); return; }
+        const name = String($('#sf_rule_name').val() || '').trim() || `自定义规则 ${state.rules.filter((r) => r.source === 'imported').length + 1}`;
+        state.rules.push({ id: rulesLib.makeId('user'), name, hint: '', rule, example: '', enable: true, source: 'imported' });
+        persistSettings();
+        $('#sf_rule_name').val('');
+        $('#sf_rule_re').val('');
+        renderRulesList();
+        afterRulesChanged();
+        $('#sf_rules_msg').text(`已添加「${name}」`);
+    });
+}
+
+function renderRulesList() {
+    const rows = state.rules.map((r, i) => `
+        <div class="sf-rule-row${r.enable ? ' on' : ''}" data-i="${i}">
+            <input type="checkbox" class="sf-rule-chk" id="sf_rule_${i}" ${r.enable ? 'checked' : ''} />
+            <label class="sf-rule-main" for="sf_rule_${i}">
+                <span class="sf-rule-name">${esc(r.name)}${r.source === 'imported' ? '<i class="sf-rule-tag">导入</i>' : ''}</span>
+                <span class="sf-rule-re">${esc(r.rule || '（内置自动检测）')}</span>
+                ${r.hint ? `<span class="sf-rule-hint">${esc(r.hint)}</span>` : ''}
+            </label>
+            ${r.source === 'imported' ? '<button type="button" class="sf-rule-del menu_button sf-btn-sm" title="删除这条规则">删除</button>' : ''}
+        </div>`).join('');
+    $('#sf_rules_list').html(rows || '<div class="sf-empty">没有规则</div>');
+
+    $('#sf_rules_list .sf-rule-chk').on('change', function () {
+        const i = Number($(this).closest('.sf-rule-row').data('i'));
+        if (!state.rules[i]) return;
+        state.rules[i].enable = this.checked;
+        persistSettings();
+        $(this).closest('.sf-rule-row').toggleClass('on', this.checked);
+        afterRulesChanged();
+    });
+    $('#sf_rules_list .sf-rule-del').on('click', function () {
+        const i = Number($(this).closest('.sf-rule-row').data('i'));
+        state.rules.splice(i, 1);
+        persistSettings();
+        renderRulesList();
+        afterRulesChanged();
+    });
+}
+
+/** 规则变了：刷新导入弹窗里的摘要与命中预览。 */
+function afterRulesChanged() {
+    renderRuleSummary();
+    clearTimeout(importPreviewTimer);
+    importPreviewTimer = setTimeout(runImportPreview, 120);
+}
+
 /** 用 dryRun 只跑「切分 → 命中章节」，不动正文，用来给下拉框做即时预览。 */
 async function runImportPreview() {
     const $box = $('#sf_imp_preview');
@@ -529,7 +633,7 @@ async function runImportPreview() {
             rawText: state.importRaw,
             name: state.importName,
             dryRun: true,
-            chapRule: currentChapRule(),
+            chapRules: currentChapRules(),
             chapRange: { from: state.importFrom, to: state.importTo },
         });
         const p = res.preview;
@@ -570,7 +674,7 @@ async function confirmImport() {
             rawText: state.importRaw,
             corpusId,
             name,
-            chapRule: currentChapRule(),
+            chapRules: currentChapRules(),
             chapRange: { from: state.importFrom, to: state.importTo },
         });
         const report = importer.inspectCorpusStructure(pack);
