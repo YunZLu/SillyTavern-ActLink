@@ -1,9 +1,99 @@
-/* SceneForge 分幕工坊 —— 跟随酒馆主题变量，深浅色自适应 */
+/* SceneForge 分幕工坊
+ * 变量层：--sf-* 默认跟随酒馆主题，切主题时只换这几个值。
+ * 所有尺寸用 em，跟着酒馆字号缩放；手机竖屏单独一套（全屏 sheet + 44px 触控目标）。
+ */
+
+:root {
+    --sf-bg: var(--SmartThemeBlurTintColor, #1e1e1e);
+    --sf-fg: var(--SmartThemeBodyColor, #e8e8e8);
+    --sf-line: var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.16));
+    --sf-surface: rgba(127, 127, 127, 0.10);
+    --sf-surface-hi: rgba(127, 127, 127, 0.18);
+    --sf-surface-low: rgba(127, 127, 127, 0.05);
+    --sf-accent: var(--SmartThemeQuoteColor, #4a7dff);
+    --sf-accent-soft: rgba(74, 125, 255, 0.16);
+    --sf-accent-fg: #ffffff;
+    --sf-danger: var(--SmartThemeEmColor, #e05555);
+    --sf-warn: #d99a2b;
+    --sf-ok: #2e9e5b;
+    --sf-radius: 12px;
+    --sf-radius-sm: 8px;
+    --sf-shadow: 0 18px 60px rgba(0, 0, 0, 0.45);
+    --sf-overlay: rgba(0, 0, 0, 0.58);
+}
+
+@supports (color: color-mix(in srgb, red 10%, transparent)) {
+    :root {
+        --sf-accent-soft: color-mix(in srgb, var(--sf-accent) 18%, transparent);
+    }
+}
+
+/* ── 主题 ───────────────────────────────────────────────────────────────── */
+body[data-sf-theme="ink"] {
+    --sf-bg: #14161d;
+    --sf-fg: #e7eaf2;
+    --sf-line: rgba(255, 255, 255, 0.10);
+    --sf-surface: rgba(255, 255, 255, 0.055);
+    --sf-surface-hi: rgba(255, 255, 255, 0.10);
+    --sf-surface-low: rgba(255, 255, 255, 0.03);
+    --sf-accent: #6f9bff;
+    --sf-accent-soft: rgba(111, 155, 255, 0.18);
+    --sf-accent-fg: #0b1020;
+    --sf-shadow: 0 20px 60px rgba(0, 0, 0, 0.62);
+    --sf-overlay: rgba(6, 8, 14, 0.68);
+}
+
+body[data-sf-theme="paper"] {
+    --sf-bg: #faf7f1;
+    --sf-fg: #2c2720;
+    --sf-line: rgba(60, 48, 32, 0.16);
+    --sf-surface: rgba(120, 96, 60, 0.07);
+    --sf-surface-hi: rgba(120, 96, 60, 0.14);
+    --sf-surface-low: rgba(120, 96, 60, 0.035);
+    --sf-accent: #b0703a;
+    --sf-accent-soft: rgba(176, 112, 58, 0.16);
+    --sf-accent-fg: #fffaf3;
+    --sf-danger: #b3402f;
+    --sf-warn: #a8701a;
+    --sf-ok: #3f7a4a;
+    --sf-shadow: 0 18px 50px rgba(70, 52, 28, 0.22);
+    --sf-overlay: rgba(48, 38, 24, 0.42);
+}
+
+body[data-sf-theme="celadon"] {
+    --sf-bg: #101b1d;
+    --sf-fg: #dcebe7;
+    --sf-line: rgba(126, 214, 198, 0.16);
+    --sf-surface: rgba(126, 214, 198, 0.07);
+    --sf-surface-hi: rgba(126, 214, 198, 0.13);
+    --sf-surface-low: rgba(126, 214, 198, 0.035);
+    --sf-accent: #4fc0a8;
+    --sf-accent-soft: rgba(79, 192, 168, 0.18);
+    --sf-accent-fg: #06201b;
+    --sf-shadow: 0 20px 60px rgba(0, 0, 0, 0.58);
+    --sf-overlay: rgba(5, 14, 15, 0.66);
+}
+
+body[data-sf-theme="sakura"] {
+    --sf-bg: #1b1418;
+    --sf-fg: #f3e8ee;
+    --sf-line: rgba(255, 176, 208, 0.16);
+    --sf-surface: rgba(255, 176, 208, 0.07);
+    --sf-surface-hi: rgba(255, 176, 208, 0.13);
+    --sf-surface-low: rgba(255, 176, 208, 0.035);
+    --sf-accent: #e881a6;
+    --sf-accent-soft: rgba(232, 129, 166, 0.18);
+    --sf-accent-fg: #2a0d18;
+    --sf-shadow: 0 20px 60px rgba(0, 0, 0, 0.6);
+    --sf-overlay: rgba(16, 8, 12, 0.66);
+}
+
+/* ── 侧栏面板 ───────────────────────────────────────────────────────────── */
 .sf-drawer {
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    padding: 6px 2px 2px;
+    gap: 8px;
+    padding: 8px 2px 2px;
 }
 
 .sf-row {
@@ -26,13 +116,15 @@
 .sf-btn {
     width: 100%;
     margin: 0;
+    min-height: 2.4em;
 }
 
 .sf-btn-primary {
-    background: var(--SmartThemeQuoteColor, #4a7dff) !important;
-    border-color: var(--SmartThemeQuoteColor, #4a7dff) !important;
-    color: #fff !important;
+    background: var(--sf-accent) !important;
+    border: 1px solid var(--sf-accent) !important;
+    color: var(--sf-accent-fg) !important;
     font-weight: 600;
+    border-radius: 10px;
 }
 
 .sf-btn-primary:disabled {
@@ -44,11 +136,12 @@
     width: auto;
     margin: 0;
     font-size: 0.85em;
-    padding: 2px 8px;
+    padding: 4px 10px;
+    border-radius: var(--sf-radius-sm);
 }
 
 .sf-btn-danger {
-    color: var(--SmartThemeEmColor, #e05555) !important;
+    color: var(--sf-danger) !important;
 }
 
 .sf-status {
@@ -57,6 +150,85 @@
     line-height: 1.5;
     min-height: 1em;
     word-break: break-all;
+}
+
+/* 主题选择 */
+.sf-themerow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.sf-themelabel {
+    font-size: 0.78em;
+    opacity: 0.6;
+    flex: none;
+}
+
+.sf-themes {
+    display: flex;
+    gap: 8px;
+    flex: 1;
+}
+
+.sf-theme-dot {
+    position: relative;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border-radius: 50%;
+    border: 1px solid var(--sf-line);
+    cursor: pointer;
+    flex: none;
+    transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+
+.sf-theme-dot::after {
+    content: "";
+    position: absolute;
+    inset: 6px;
+    border-radius: 50%;
+    background: var(--dot-accent, var(--sf-accent));
+}
+
+.sf-theme-dot:hover {
+    transform: scale(1.08);
+}
+
+.sf-theme-dot.active {
+    box-shadow: 0 0 0 2px var(--sf-accent);
+}
+
+.sf-theme-dot[data-theme="auto"] {
+    background: #23232a;
+    --dot-accent: transparent;
+}
+
+/* 跟随酒馆 = 半明半暗的月牙，表示「跟宿主走」 */
+.sf-theme-dot[data-theme="auto"]::after {
+    inset: 5px;
+    background: linear-gradient(90deg, #23232a 0 50%, #e9e9ee 50% 100%);
+    border: 1px solid var(--sf-line);
+}
+
+.sf-theme-dot[data-theme="ink"] {
+    background: #14161d;
+    --dot-accent: #6f9bff;
+}
+
+.sf-theme-dot[data-theme="paper"] {
+    background: #faf7f1;
+    --dot-accent: #b0703a;
+}
+
+.sf-theme-dot[data-theme="celadon"] {
+    background: #101b1d;
+    --dot-accent: #4fc0a8;
+}
+
+.sf-theme-dot[data-theme="sakura"] {
+    background: #1b1418;
+    --dot-accent: #e881a6;
 }
 
 /* ── 弹窗 ───────────────────────────────────────────────────────────────── */
@@ -75,7 +247,7 @@
     height: 100vh;
     height: 100dvh; /* 移动端：跟随地址栏收放的真实可见高度 */
     box-sizing: border-box;
-    background: rgba(0, 0, 0, 0.55);
+    background: var(--sf-overlay);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -96,11 +268,11 @@ body.sf-modal-open {
     height: min(86dvh, 900px);
     max-height: 100%;
     min-height: 0;
-    background: var(--SmartThemeBlurTintColor, #1e1e1e);
-    color: var(--SmartThemeBodyColor, #e8e8e8);
-    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.18));
-    border-radius: 10px;
-    box-shadow: 0 18px 60px rgba(0, 0, 0, 0.45);
+    background: var(--sf-bg);
+    color: var(--sf-fg);
+    border: 1px solid var(--sf-line);
+    border-radius: var(--sf-radius);
+    box-shadow: var(--sf-shadow);
     overflow: hidden;
 }
 
@@ -109,9 +281,15 @@ body.sf-modal-open {
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding: 10px 14px;
-    border-bottom: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.14));
+    padding: 11px 14px;
+    border-bottom: 1px solid var(--sf-line);
     flex-wrap: wrap;
+    flex: none;
+}
+
+.sf-modal-head > b {
+    font-size: 1em;
+    letter-spacing: 0.01em;
 }
 
 .sf-modal-actions {
@@ -126,10 +304,32 @@ body.sf-modal-open {
     min-height: 0;
 }
 
+/* 弹窗里的表单控件统一吃主题变量，否则「素笺」浅色主题会被酒馆的深色输入框顶穿 */
+.sf-modal .text_pole,
+.sf-drawer .text_pole {
+    background: var(--sf-surface);
+    color: var(--sf-fg);
+    border: 1px solid var(--sf-line);
+    border-radius: var(--sf-radius-sm);
+}
+
+.sf-modal .menu_button,
+.sf-drawer .menu_button {
+    background: var(--sf-surface);
+    color: var(--sf-fg);
+    border: 1px solid var(--sf-line);
+    border-radius: var(--sf-radius-sm);
+}
+
+.sf-modal .menu_button:hover,
+.sf-drawer .menu_button:hover {
+    background: var(--sf-surface-hi);
+}
+
 .sf-list-pane {
     width: 260px;
     flex: none;
-    border-right: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.14));
+    border-right: 1px solid var(--sf-line);
     overflow-y: auto;
 }
 
@@ -141,20 +341,21 @@ body.sf-modal-open {
 }
 
 .sf-item {
-    padding: 8px 10px;
-    border-radius: 8px;
+    padding: 9px 11px;
+    border-radius: var(--sf-radius-sm);
     border: 1px solid transparent;
     cursor: pointer;
-    background: rgba(127, 127, 127, 0.08);
+    background: var(--sf-surface-low);
+    transition: background 0.12s ease;
 }
 
 .sf-item:hover {
-    background: rgba(127, 127, 127, 0.16);
+    background: var(--sf-surface-hi);
 }
 
 .sf-item.active {
-    border-color: var(--SmartThemeQuoteColor, #4a7dff);
-    background: rgba(74, 125, 255, 0.14);
+    border-color: var(--sf-accent);
+    background: var(--sf-accent-soft);
 }
 
 .sf-item-name {
@@ -176,13 +377,13 @@ body.sf-modal-open {
 }
 
 .sf-detail {
-    padding: 12px 14px 20px;
+    padding: 14px 16px 24px;
 }
 
 .sf-detail-name {
-    font-size: 1.05em;
+    font-size: 1.06em;
     font-weight: 700;
-    margin-bottom: 8px;
+    margin-bottom: 10px;
     word-break: break-all;
 }
 
@@ -190,14 +391,15 @@ body.sf-modal-open {
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
-    margin-bottom: 10px;
+    margin-bottom: 12px;
 }
 
 .sf-chip {
     font-size: 0.76em;
-    padding: 3px 8px;
+    padding: 4px 10px;
     border-radius: 999px;
-    background: rgba(127, 127, 127, 0.16);
+    background: var(--sf-surface);
+    border: 1px solid var(--sf-line);
     white-space: nowrap;
 }
 
@@ -209,7 +411,7 @@ body.sf-modal-open {
 
 .sf-ok {
     font-size: 0.8em;
-    color: #2e9e5b;
+    color: var(--sf-ok);
     margin-bottom: 8px;
 }
 
@@ -223,25 +425,26 @@ body.sf-modal-open {
 .sf-warn {
     font-size: 0.78em;
     line-height: 1.5;
-    padding: 6px 9px;
-    border-radius: 6px;
+    padding: 7px 10px;
+    border-radius: var(--sf-radius-sm);
     border-left: 3px solid currentColor;
-    background: rgba(127, 127, 127, 0.1);
+    background: var(--sf-surface-low);
 }
 
 .sf-warn-error {
-    color: #e05555;
+    color: var(--sf-danger);
 }
 
 .sf-warn-warn {
-    color: #d99a2b;
+    color: var(--sf-warn);
 }
 
 .sf-section-title {
-    font-size: 0.82em;
+    font-size: 0.8em;
     font-weight: 700;
-    opacity: 0.85;
-    margin: 14px 0 6px;
+    opacity: 0.7;
+    letter-spacing: 0.04em;
+    margin: 16px 0 7px;
 }
 
 .sf-table {
@@ -253,8 +456,8 @@ body.sf-modal-open {
 .sf-table th,
 .sf-table td {
     text-align: left;
-    padding: 4px 8px;
-    border-bottom: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.1));
+    padding: 5px 8px;
+    border-bottom: 1px solid var(--sf-line);
 }
 
 .sf-table th {
@@ -265,37 +468,43 @@ body.sf-modal-open {
 .sf-scenes {
     display: flex;
     flex-direction: column;
-    gap: 2px;
     max-height: 240px;
     overflow-y: auto;
-    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.1));
-    border-radius: 8px;
+    border: 1px solid var(--sf-line);
+    border-radius: var(--sf-radius-sm);
+    -webkit-overflow-scrolling: touch;
 }
 
 .sf-scene {
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 5px 9px;
+    padding: 6px 10px;
     font-size: 0.82em;
     cursor: pointer;
-    border-bottom: 1px solid rgba(127, 127, 127, 0.08);
+    border-bottom: 1px solid var(--sf-line);
+}
+
+.sf-scene:last-child {
+    border-bottom: none;
 }
 
 .sf-scene:hover {
-    background: rgba(127, 127, 127, 0.12);
+    background: var(--sf-surface);
 }
 
 .sf-scene.active {
-    background: rgba(74, 125, 255, 0.16);
+    background: var(--sf-accent-soft);
+    box-shadow: inset 2px 0 0 var(--sf-accent);
 }
 
 .sf-scene-no {
     flex: none;
-    width: 2.4em;
-    text-align: right;
-    opacity: 0.55;
+    min-width: 2.2em;
+    text-align: center;
+    opacity: 0.6;
     font-variant-numeric: tabular-nums;
+    font-size: 0.92em;
 }
 
 .sf-scene-title {
@@ -313,43 +522,46 @@ body.sf-modal-open {
 }
 
 .sf-reader {
-    margin-top: 10px;
-    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.1));
-    border-radius: 8px;
+    margin-top: 12px;
+    border: 1px solid var(--sf-line);
+    border-radius: var(--sf-radius-sm);
     overflow: hidden;
 }
 
 .sf-reader-head {
-    padding: 6px 10px;
+    padding: 7px 11px;
     font-size: 0.8em;
     font-weight: 600;
-    background: rgba(127, 127, 127, 0.12);
+    background: var(--sf-surface);
+    border-bottom: 1px solid var(--sf-line);
 }
 
 .sf-reader-body {
-    padding: 10px;
+    padding: 12px;
     max-height: 260px;
     overflow-y: auto;
-    font-size: 0.84em;
-    line-height: 1.75;
+    font-size: 0.86em;
+    line-height: 1.8;
     white-space: pre-wrap;
     word-break: break-word;
 }
 
 .sf-empty {
-    padding: 18px 12px;
+    padding: 20px 14px;
     font-size: 0.85em;
     opacity: 0.65;
-    line-height: 1.6;
+    line-height: 1.7;
 }
 
 .sf-modal-foot {
     display: flex;
     align-items: center;
     gap: 10px;
-    padding: 9px 14px;
-    border-top: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.14));
+    padding: 10px 14px;
+    border-top: 1px solid var(--sf-line);
     flex-wrap: wrap;
+    flex: none;
+    background: var(--sf-surface-low);
 }
 
 .sf-foot-label {
@@ -369,90 +581,6 @@ body.sf-modal-open {
     opacity: 0.7;
 }
 
-/* ── 手机 / 竖屏：全屏铺满，不参与居中计算，彻底避开 vh 偏移 ─────────────── */
-@media (max-width: 760px), (orientation: portrait) and (max-aspect-ratio: 3/4) {
-    .sf-modal {
-        padding: 0;
-        align-items: stretch;
-        justify-content: stretch;
-    }
-
-    .sf-modal-box {
-        width: 100%;
-        height: 100%;
-        max-height: 100%;
-        border: none;
-        border-radius: 0;
-        box-shadow: none;
-    }
-
-    .sf-modal-head {
-        padding: 8px 10px;
-        gap: 6px;
-        flex-direction: column;
-        align-items: stretch;
-    }
-
-    .sf-modal-actions {
-        width: 100%;
-        display: grid;
-        grid-template-columns: 1fr 1fr;
-        gap: 4px;
-    }
-
-    /* 四个按钮 2×2 排，用 grid 而不是 flex-basis，避免被 padding 撑破 */
-    .sf-modal-actions > .sf-btn-sm,
-    .sf-modal-actions > label.sf-btn-sm {
-        box-sizing: border-box;
-        width: 100%;
-        min-width: 0;
-        margin: 0;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        text-align: center;
-        font-size: 0.78em;
-        padding: 6px 7px;
-        white-space: nowrap;
-    }
-
-    .sf-modal-body {
-        flex-direction: column;
-    }
-
-    .sf-list-pane {
-        width: 100%;
-        max-height: 28vh;
-        max-height: 28dvh;
-        flex: none;
-        border-right: none;
-        border-bottom: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.14));
-        -webkit-overflow-scrolling: touch;
-    }
-
-    .sf-detail-pane {
-        -webkit-overflow-scrolling: touch;
-    }
-
-    .sf-modal-foot {
-        padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
-    }
-
-    .sf-foot-label {
-        flex: 1 1 100%;
-        justify-content: space-between;
-    }
-
-    .sf-foot-label select {
-        max-width: none;
-        flex: 1;
-    }
-
-    .sf-foot-hint {
-        flex: 1 1 100%;
-    }
-}
-
 /* ── 导入设置弹窗 ───────────────────────────────────────────────────────── */
 .sf-imp-box {
     width: min(560px, 94vw);
@@ -463,8 +591,8 @@ body.sf-modal-open {
 .sf-imp-body {
     display: flex;
     flex-direction: column;
-    gap: 12px;
-    padding: 14px 16px;
+    gap: 14px;
+    padding: 16px 18px;
     overflow-y: auto;
     min-height: 0;
 }
@@ -479,12 +607,12 @@ body.sf-modal-open {
 .sf-imp-field {
     display: flex;
     flex-direction: column;
-    gap: 5px;
+    gap: 6px;
     font-size: 0.82em;
 }
 
 .sf-imp-field > span {
-    opacity: 0.75;
+    opacity: 0.7;
 }
 
 .sf-imp-field select,
@@ -501,7 +629,7 @@ body.sf-modal-open {
 }
 
 .sf-imp-range input {
-    width: 82px;
+    width: 84px;
     flex: 0 0 auto;
     text-align: center;
 }
@@ -511,24 +639,29 @@ body.sf-modal-open {
     flex: 0 0 auto;
 }
 
+.sf-imp-sep {
+    opacity: 0.6;
+    padding: 0 2px;
+}
+
 .sf-imp-preview {
     font-size: 0.8em;
-    line-height: 1.7;
-    padding: 9px 11px;
-    border-radius: 7px;
-    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.14));
-    background: rgba(127, 127, 127, 0.08);
+    line-height: 1.75;
+    padding: 10px 12px;
+    border-radius: var(--sf-radius-sm);
+    border: 1px solid var(--sf-line);
+    background: var(--sf-surface-low);
     word-break: break-all;
 }
 
 .sf-imp-preview.is-error {
-    color: #e05555;
-    border-color: #e05555;
+    color: var(--sf-danger);
+    border-color: var(--sf-danger);
 }
 
 .sf-imp-preview.is-warn {
-    color: #d99a2b;
-    border-color: #d99a2b;
+    color: var(--sf-warn);
+    border-color: var(--sf-warn);
 }
 
 .sf-imp-tip {
@@ -538,28 +671,9 @@ body.sf-modal-open {
 .sf-imp-hint {
     font-size: 0.76em;
     opacity: 0.6;
-    line-height: 1.6;
+    line-height: 1.65;
 }
 
-@media (max-width: 760px) {
-    .sf-imp-box {
-        width: 100%;
-        height: auto;
-        max-height: 100%;
-        border-radius: 0;
-    }
-
-    .sf-imp-body {
-        padding: 12px;
-    }
-}
-
-.sf-imp-sep {
-    opacity: 0.6;
-    padding: 0 2px;
-}
-
-/* ── 分章规则管理 ───────────────────────────────────────────────────────── */
 .sf-imp-rulebar {
     display: flex;
     align-items: center;
@@ -571,26 +685,27 @@ body.sf-modal-open {
     min-width: 0;
     font-size: 0.95em;
     line-height: 1.5;
-    padding: 6px 9px;
-    border-radius: 6px;
-    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.14));
-    background: rgba(127, 127, 127, 0.08);
+    padding: 7px 10px;
+    border-radius: var(--sf-radius-sm);
+    border: 1px solid var(--sf-line);
+    background: var(--sf-surface-low);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
 .sf-imp-rulesum.is-warn {
-    color: #e05555;
-    border-color: #e05555;
+    color: var(--sf-danger);
+    border-color: var(--sf-danger);
 }
 
+/* ── 分章规则管理 ───────────────────────────────────────────────────────── */
 .sf-rules-box {
     width: min(620px, 94vw);
 }
 
 .sf-rules-body {
-    gap: 10px;
+    gap: 12px;
 }
 
 .sf-rules-list {
@@ -607,22 +722,24 @@ body.sf-modal-open {
     display: grid;
     grid-template-columns: auto 1fr auto;
     align-items: start;
-    gap: 8px;
-    padding: 7px 9px;
-    border-radius: 7px;
-    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.12));
-    background: rgba(127, 127, 127, 0.05);
+    gap: 9px;
+    padding: 8px 10px;
+    border-radius: var(--sf-radius-sm);
+    border: 1px solid var(--sf-line);
+    background: var(--sf-surface-low);
+    transition: background 0.12s ease, border-color 0.12s ease;
 }
 
 .sf-rule-row.on {
-    border-color: rgba(127, 127, 127, 0.45);
-    background: rgba(127, 127, 127, 0.13);
+    border-color: var(--sf-accent);
+    background: var(--sf-accent-soft);
 }
 
 .sf-rule-row .sf-rule-chk {
     margin: 2px 0 0;
     flex: 0 0 auto;
     cursor: pointer;
+    accent-color: var(--sf-accent);
 }
 
 .sf-rule-main {
@@ -641,7 +758,7 @@ body.sf-modal-open {
 .sf-rule-tag {
     font-style: normal;
     font-size: 0.85em;
-    opacity: 0.7;
+    opacity: 0.75;
     margin-left: 6px;
     padding: 0 5px;
     border-radius: 4px;
@@ -690,9 +807,170 @@ body.sf-modal-open {
     flex: 1 1 auto;
 }
 
-@media (max-width: 760px) {
+/* ── 手机 / 竖屏 ────────────────────────────────────────────────────────── */
+/* 1220×2772 这类机器 CSS 视口约 407×924（DPR 3），这里按 360–460px 调。 */
+@media (max-width: 760px), (orientation: portrait) and (max-aspect-ratio: 3/4) {
+    .sf-modal {
+        padding: 0;
+        align-items: stretch;
+        justify-content: stretch;
+    }
+
+    .sf-modal-box {
+        width: 100%;
+        height: 100%;
+        max-height: 100%;
+        border: none;
+        border-radius: 0;
+        box-shadow: none;
+    }
+
+    .sf-modal-head {
+        padding: calc(8px + env(safe-area-inset-top)) 10px 8px;
+        gap: 6px;
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .sf-modal-actions {
+        width: 100%;
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 6px;
+    }
+
+    /* 只有一个按钮的弹窗（导入设置）别被拉成半宽，靠右收着就行 */
+    .sf-modal-actions.sf-actions-single {
+        display: flex;
+        justify-content: flex-end;
+    }
+
+    .sf-modal-actions.sf-actions-single > .sf-btn-sm {
+        width: auto;
+        min-width: 88px;
+        flex: 0 0 auto;
+    }
+
+    /* 四个按钮 2×2 排，用 grid 而不是 flex-basis，避免被 padding 撑破 */
+    .sf-modal-actions > .sf-btn-sm,
+    .sf-modal-actions > label.sf-btn-sm {
+        box-sizing: border-box;
+        width: 100%;
+        min-width: 0;
+        min-height: 38px;
+        margin: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+        font-size: 0.8em;
+        padding: 8px 7px;
+        white-space: nowrap;
+    }
+
+    .sf-modal-body {
+        flex-direction: column;
+    }
+
+    .sf-list-pane {
+        width: 100%;
+        max-height: 26dvh;
+        flex: none;
+        border-right: none;
+        border-bottom: 1px solid var(--sf-line);
+        -webkit-overflow-scrolling: touch;
+    }
+
+    .sf-item {
+        padding: 11px 12px;
+    }
+
+    .sf-detail {
+        padding: 12px 12px 24px;
+    }
+
+    .sf-detail-pane {
+        -webkit-overflow-scrolling: touch;
+    }
+
+    /* 手机上幕列表给足高度，正文预览可滚 */
+    .sf-scenes {
+        max-height: 34dvh;
+    }
+
+    .sf-scene {
+        min-height: 44px;
+        padding: 9px 10px;
+        font-size: 0.86em;
+    }
+
+    .sf-scene-no {
+        min-width: 2.4em;
+    }
+
+    .sf-reader-body {
+        max-height: 32dvh;
+        font-size: 0.9em;
+        line-height: 1.85;
+    }
+
+    .sf-modal-foot {
+        padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
+        gap: 8px;
+    }
+
+    .sf-foot-label {
+        flex: 1 1 100%;
+        justify-content: space-between;
+    }
+
+    .sf-foot-label select {
+        max-width: none;
+        flex: 1;
+    }
+
+    .sf-foot-hint {
+        flex: 1 1 100%;
+    }
+
+    #sf_modal_export {
+        flex: 1 1 100%;
+        min-height: 44px;
+    }
+
+    .sf-imp-box,
     .sf-rules-box {
         width: 100%;
+        height: auto;
+        max-height: 100%;
+        border-radius: 0;
+    }
+
+    .sf-imp-body {
+        padding: 14px 12px;
+        gap: 16px;
+    }
+
+    .sf-imp-field {
+        font-size: 0.88em;
+    }
+
+    /* 输入框别低于 16px，否则 iOS 聚焦会自动放大页面 */
+    .sf-modal .text_pole {
+        font-size: 16px;
+        min-height: 42px;
+    }
+
+    .sf-imp-range input {
+        width: 74px;
+    }
+
+    .sf-rules-list {
+        max-height: 52dvh;
+    }
+
+    .sf-rule-row {
+        padding: 10px;
     }
 
     .sf-rule-add {
@@ -706,5 +984,38 @@ body.sf-modal-open {
 
     .sf-rule-add .sf-btn-sm {
         flex: 1 1 100%;
+        min-height: 40px;
+    }
+
+    .sf-rule-del {
+        min-height: 34px;
+    }
+
+    #sf_imp_ok {
+        flex: 1 1 100%;
+        min-height: 46px;
+        font-size: 0.95em;
+    }
+
+    .sf-imp-hint {
+        font-size: 0.78em;
+    }
+
+    .sf-theme-dot {
+        width: 30px;
+        height: 30px;
+    }
+}
+
+/* 超窄屏（≤380px）再收一档 */
+@media (max-width: 380px) {
+    .sf-scene-meta {
+        display: none;
+    }
+
+    .sf-modal-actions > .sf-btn-sm,
+    .sf-modal-actions > label.sf-btn-sm {
+        font-size: 0.74em;
+        padding: 8px 4px;
     }
 }

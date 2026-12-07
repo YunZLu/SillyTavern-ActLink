@@ -23,6 +23,7 @@ const state = {
     scope: '',
     sceneIndex: -1,
     titleMode: 'none',
+    theme: 'auto',
     rules: [],
     importFrom: '',
     importTo: '',
@@ -35,6 +36,15 @@ const TITLE_MODES = [
     { id: 'none', name: '不加标题（只正文）' },
     { id: 'full', name: '加完整标题（第28章 强化“吸掌”）' },
     { id: 'bare', name: '加标题但去掉编号（强化“吸掌”）' },
+];
+
+// 皮肤：auto 完全跟随酒馆主题，其余是自带配色（只覆盖 --sf-* 变量）
+const THEMES = [
+    { id: 'auto', name: '跟随酒馆' },
+    { id: 'ink', name: '墨夜' },
+    { id: 'paper', name: '素笺' },
+    { id: 'celadon', name: '青瓷' },
+    { id: 'sakura', name: '夜樱' },
 ];
 
 // ── 小工具 ──────────────────────────────────────────────────────────────────
@@ -140,12 +150,23 @@ function injectDrawer() {
             </div>
             <button type="button" id="sf_open_manager" class="menu_button sf-btn">打开书库管理面板</button>
             <button type="button" id="sf_export" class="menu_button sf-btn sf-btn-primary">导出当前幕到聊天记录</button>
+            <div class="sf-themerow">
+                <span class="sf-themelabel">皮肤</span>
+                <div class="sf-themes">
+                    ${THEMES.map((t) => `<button type="button" class="sf-theme-dot" data-theme="${esc(t.id)}" title="${esc(t.name)}" aria-label="${esc(t.name)}"></button>`).join('')}
+                </div>
+            </div>
             <div id="sf_status" class="sf-status"></div>
         </div>
     </div>`;
     $('#extensions_settings2').append(html);
 
     renderTitleModes();
+    applyTheme(state.theme);
+    $('.sf-theme-dot').on('click', function () {
+        applyTheme(String($(this).data('theme') || 'auto'));
+        persistSettings();
+    });
     $('#sf_corpus').on('change', async function () {
         state.corpusId = String($(this).val() || '');
         persistSettings();
@@ -166,7 +187,9 @@ function loadSettings() {
     const s = settings[MODULE_KEY];
     state.corpusId = String(s.corpusId || '');
     state.titleMode = TITLE_MODES.some((m) => m.id === s.titleMode) ? s.titleMode : 'none';
+    state.theme = THEMES.some((t) => t.id === s.theme) ? s.theme : 'auto';
     state.rules = rulesLib.mergeWithBuiltin(s.chapRules);
+    applyTheme(state.theme);
 }
 
 function persistSettings() {
@@ -175,8 +198,18 @@ function persistSettings() {
     const s = ctx.extensionSettings[MODULE_KEY];
     s.corpusId = state.corpusId;
     s.titleMode = state.titleMode;
+    s.theme = state.theme;
     s.chapRules = state.rules.map((r) => ({ id: r.id, name: r.name, rule: r.rule, enable: !!r.enable, source: r.source }));
     ctx.saveSettingsDebounced();
+}
+
+/** 切皮肤：只改 body 上的 data-sf-theme，CSS 变量跟着换。auto = 跟随酒馆。 */
+function applyTheme(id) {
+    const t = THEMES.some((x) => x.id === id) ? id : 'auto';
+    state.theme = t;
+    if (t === 'auto') delete document.body.dataset.sfTheme;
+    else document.body.dataset.sfTheme = t;
+    $('.sf-theme-dot').removeClass('active').filter(`[data-theme="${t}"]`).addClass('active');
 }
 
 /** 当前启用的规则组（交给 importer 取并集）。 */
@@ -419,7 +452,7 @@ function openImportDialog() {
         <div class="sf-modal-box sf-imp-box">
             <div class="sf-modal-head">
                 <b>导入新书库</b>
-                <div class="sf-modal-actions">
+                <div class="sf-modal-actions sf-actions-single">
                     <button type="button" id="sf_imp_cancel" class="menu_button sf-btn-sm">取消</button>
                 </div>
             </div>
