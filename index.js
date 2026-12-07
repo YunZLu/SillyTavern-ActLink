@@ -10,7 +10,7 @@
 import * as importer from './lib/importer.js';
 import * as store from './lib/store.js';
 import * as rulesLib from './lib/rules.js';
-import { flattenScenes, listVolumes } from './lib/scenes.js';
+import { flattenScenes, filterByChapter, listVolumes } from './lib/scenes.js';
 
 const ctxOf = () => window.SillyTavern.getContext();
 
@@ -24,9 +24,10 @@ const state = {
     sceneIndex: -1,
     titleMode: 'none',
     theme: 'auto',
+    customCss: '',
+    exportFrom: '',
+    exportTo: '',
     rules: [],
-    importFrom: '',
-    importTo: '',
     importRaw: '',
     importName: '',
     importFileLabel: '',
@@ -38,13 +39,14 @@ const TITLE_MODES = [
     { id: 'bare', name: '加标题但去掉编号（强化“吸掌”）' },
 ];
 
-// 皮肤：auto 完全跟随酒馆主题，其余是自带配色（只覆盖 --sf-* 变量）
+// 皮肤：auto 完全跟随酒馆主题，其余是自带配色（只覆盖 --sf-* 变量），custom 用用户自己写的 CSS
 const THEMES = [
     { id: 'auto', name: '跟随酒馆' },
     { id: 'ink', name: '墨夜' },
     { id: 'paper', name: '素笺' },
     { id: 'celadon', name: '青瓷' },
     { id: 'sakura', name: '夜樱' },
+    { id: 'custom', name: '自定义 CSS' },
 ];
 
 // ── 小工具 ──────────────────────────────────────────────────────────────────
@@ -124,10 +126,12 @@ function renderPanelMeta() {
         $btn.prop('disabled', true).text('导出当前幕到聊天记录');
         return;
     }
-    const total = flattenScenes(state.pack).length;
+    const all = flattenScenes(state.pack);
+    const picked = filterByChapter(all, state.exportFrom, state.exportTo);
     const chars = state.pack.indexData?.stats?.total_chars ?? 0;
-    $meta.text(`共 ${total} 幕 · ${fmtChars(chars)} · 将生成 0–${Math.max(total - 1, 0)} 楼`);
-    $btn.prop('disabled', total === 0).text('导出当前幕到聊天记录');
+    const tail = picked.length ? `0–${Math.max(picked.length - 1, 0)} 楼` : '没有可导出的幕';
+    $meta.text(`共 ${all.length} 幕 · 导出 ${picked.length} 幕（${tail}）· ${fmtChars(chars)}`);
+    $btn.prop('disabled', picked.length === 0).text('导出当前幕到聊天记录');
 }
 
 // ── 侧边栏面板 ──────────────────────────────────────────────────────────────
@@ -138,13 +142,19 @@ function injectDrawer() {
     <div class="inline-drawer">
         <div class="inline-drawer-toggle inline-drawer-header">
             <b>SceneForge 分幕工坊</b>
-            <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+            <div class="inline-drawer-icon fa-solid fa-circle-chevron-up"></div>
         </div>
-        <div id="sf_drawer_root" class="inline-drawer-content sf-drawer">
+        <div id="sf_drawer_root" class="inline-drawer-content sf-drawer" style="display:none">
             <div class="sf-row">
                 <select id="sf_corpus" class="text_pole" title="选择书库"></select>
             </div>
             <div id="sf_meta" class="sf-meta">加载中…</div>
+            <div class="sf-range">
+                <span class="sf-range-label">章节</span>
+                第 <input id="sf_from" class="text_pole" type="number" min="0" placeholder="起" />
+                至 <input id="sf_to" class="text_pole" type="number" min="0" placeholder="止" /> 章
+                <button type="button" id="sf_range_all" class="menu_button sf-btn-sm">全部</button>
+            </div>
             <div class="sf-row">
                 <select id="sf_title_mode" class="text_pole" title="导出到聊天时，每层楼第一行写什么"></select>
             </div>
@@ -162,9 +172,12 @@ function injectDrawer() {
     $('#extensions_settings2').append(html);
 
     renderTitleModes();
+    renderRangeInputs();
     applyTheme(state.theme);
     $('.sf-theme-dot').on('click', function () {
-        applyTheme(String($(this).data('theme') || 'auto'));
+        const id = String($(this).data('theme') || 'auto');
+        if (id === 'custom') openCustomThemeDialog();
+        else applyTheme(id);
         persistSettings();
     });
     $('#sf_corpus').on('change', async function () {
@@ -177,6 +190,20 @@ function injectDrawer() {
         persistSettings();
         renderTitleModes();
     });
+    $('#sf_from, #sf_to').on('change input', function () {
+        state.exportFrom = String($('#sf_from').val() || '');
+        state.exportTo = String($('#sf_to').val() || '');
+        persistSettings();
+        renderRangeInputs();
+        renderPanelMeta();
+    });
+    $('#sf_range_all').on('click', function () {
+        state.exportFrom = '';
+        state.exportTo = '';
+        persistSettings();
+        renderRangeInputs();
+        renderPanelMeta();
+    });
     $('#sf_open_manager').on('click', () => openManager());
     $('#sf_export').on('click', () => runExport(''));
 }
@@ -188,7 +215,11 @@ function loadSettings() {
     state.corpusId = String(s.corpusId || '');
     state.titleMode = TITLE_MODES.some((m) => m.id === s.titleMode) ? s.titleMode : 'none';
     state.theme = THEMES.some((t) => t.id === s.theme) ? s.theme : 'auto';
+    state.customCss = String(s.customCss || '');
+    state.exportFrom = String(s.exportFrom || '');
+    state.exportTo = String(s.exportTo || '');
     state.rules = rulesLib.mergeWithBuiltin(s.chapRules);
+    applyCustomCss(state.customCss);
     applyTheme(state.theme);
 }
 
@@ -199,8 +230,21 @@ function persistSettings() {
     s.corpusId = state.corpusId;
     s.titleMode = state.titleMode;
     s.theme = state.theme;
+    s.customCss = state.customCss;
+    s.exportFrom = state.exportFrom;
+    s.exportTo = state.exportTo;
     s.chapRules = state.rules.map((r) => ({ id: r.id, name: r.name, rule: r.rule, enable: !!r.enable, source: r.source }));
     ctx.saveSettingsDebounced();
+}
+
+/** 用户自定义 CSS：整段塞进一个 <style>，切到 custom 皮肤时生效。 */
+function applyCustomCss(css) {
+    const text = String(css || '');
+    let $el = $('#sf_custom_theme_css');
+    if (!$el.length) {
+        $el = $('<style id="sf_custom_theme_css"></style>').appendTo('head');
+    }
+    $el.text(text);
 }
 
 /** 切皮肤：只改 body 上的 data-sf-theme，CSS 变量跟着换。auto = 跟随酒馆。 */
@@ -210,6 +254,11 @@ function applyTheme(id) {
     if (t === 'auto') delete document.body.dataset.sfTheme;
     else document.body.dataset.sfTheme = t;
     $('.sf-theme-dot').removeClass('active').filter(`[data-theme="${t}"]`).addClass('active');
+}
+
+function renderRangeInputs() {
+    $('#sf_from, #sf_from_m').val(state.exportFrom);
+    $('#sf_to, #sf_to_m').val(state.exportTo);
 }
 
 /** 当前启用的规则组（交给 importer 取并集）。 */
@@ -233,7 +282,7 @@ function floorText(scene) {
 
 function renderTitleModes() {
     const opts = TITLE_MODES.map((m) => `<option value="${esc(m.id)}"${m.id === state.titleMode ? ' selected' : ''}>${esc(m.name)}</option>`).join('');
-    $('#sf_title_mode, #sf_title_mode_m, #sf_imp_title').html(opts);
+    $('#sf_title_mode, #sf_title_mode_m').html(opts);
 }
 
 // ── 书库管理面板 ────────────────────────────────────────────────────────────
@@ -265,9 +314,15 @@ function openManager() {
                 <div class="sf-detail-pane"><div id="sf_detail" class="sf-detail"></div></div>
             </div>
             <div class="sf-modal-foot">
-                <label class="sf-foot-label">导出范围
+                <label class="sf-foot-label">分卷
                     <select id="sf_scope" class="text_pole"></select>
                 </label>
+                <div class="sf-foot-label sf-foot-range">
+                    <span>章节</span>
+                    第 <input id="sf_from_m" class="text_pole" type="number" min="0" placeholder="起" />
+                    至 <input id="sf_to_m" class="text_pole" type="number" min="0" placeholder="止" /> 章
+                    <button type="button" id="sf_range_all_m" class="menu_button sf-btn-sm">全部</button>
+                </div>
                 <label class="sf-foot-label">楼层标题
                     <select id="sf_title_mode_m" class="text_pole"></select>
                 </label>
@@ -292,6 +347,22 @@ function openManager() {
         state.scope = String($(this).val() || '');
         renderExportHint();
     });
+    $('#sf_from_m, #sf_to_m').on('change input', function () {
+        state.exportFrom = String($('#sf_from_m').val() || '');
+        state.exportTo = String($('#sf_to_m').val() || '');
+        persistSettings();
+        renderRangeInputs();
+        renderExportHint();
+        renderPanelMeta();
+    });
+    $('#sf_range_all_m').on('click', function () {
+        state.exportFrom = '';
+        state.exportTo = '';
+        persistSettings();
+        renderRangeInputs();
+        renderExportHint();
+        renderPanelMeta();
+    });
     $('#sf_title_mode_m').on('change', function () {
         state.titleMode = String($(this).val() || 'none');
         persistSettings();
@@ -300,6 +371,7 @@ function openManager() {
     $('#sf_modal_export').on('click', () => runExport(state.scope));
 
     renderTitleModes();
+    renderRangeInputs();
     renderManager();
 }
 
@@ -342,7 +414,7 @@ function renderScopeSelect() {
 
 function renderExportHint() {
     if (!state.pack) { $('#sf_foot_hint').text(''); return; }
-    const n = flattenScenes(state.pack, state.scope).length;
+    const n = filterByChapter(flattenScenes(state.pack, state.scope), state.exportFrom, state.exportTo).length;
     $('#sf_foot_hint').text(n ? `将写入 ${n} 层：0–${n - 1} 楼` : '该范围内没有幕');
 }
 
@@ -428,8 +500,6 @@ async function importFile(file) {
         const mb = file.size / 1024 / 1024;
         const sizeLabel = mb >= 1 ? `${mb.toFixed(1)} MB` : `${Math.max(1, Math.round(file.size / 1024))} KB`;
         state.importFileLabel = `${file.name} · ${sizeLabel} · ${fmtChars(rawText.length)}`;
-        state.importFrom = '';
-        state.importTo = '';
         $('#sf_status').text('');
         openImportDialog();
     } catch (err) {
@@ -467,19 +537,10 @@ function openImportDialog() {
                 </div>
                 <div id="sf_imp_preview" class="sf-imp-preview"></div>
                 <div class="sf-imp-field">
-                    <span>章节范围</span>
-                    <div class="sf-imp-range">
-                        第 <input id="sf_imp_from" class="text_pole" type="number" min="0" placeholder="起" /> 章
-                        <span class="sf-imp-sep">至</span>
-                        第 <input id="sf_imp_to" class="text_pole" type="number" min="0" placeholder="止" /> 章
-                        <button type="button" id="sf_imp_all" class="menu_button sf-btn-sm">全部</button>
-                    </div>
+                    <span>章节预览（确认切分对不对再导入）</span>
+                    <div id="sf_imp_toc" class="sf-imp-toc"></div>
                 </div>
-                <label class="sf-imp-field">
-                    <span>楼层标题</span>
-                    <select id="sf_imp_title" class="text_pole"></select>
-                </label>
-                <div class="sf-imp-hint">范围留空 = 整本；填了范围就只把这几章切进书库。「楼层标题」决定导出到聊天时每层第一行写什么。</div>
+                <div class="sf-imp-hint">章节范围、楼层标题都在「导出到聊天」那一步选，导入只负责把整本书切好放进书库。</div>
             </div>
             <div class="sf-modal-foot">
                 <button type="button" id="sf_imp_ok" class="menu_button sf-btn-primary">开始导入</button>
@@ -488,31 +549,11 @@ function openImportDialog() {
         </div>
     </div>`;
     $('body').append(html);
-    renderTitleModes();
     renderRuleSummary();
-    $('#sf_imp_from').val(state.importFrom);
-    $('#sf_imp_to').val(state.importTo);
 
     $('#sf_imp_cancel').on('click', closeImportDialog);
     $('#sf_import').on('click', (e) => { if (e.target.id === 'sf_import') closeImportDialog(); });
     $('#sf_imp_rules').on('click', () => openRulesDialog());
-    $('#sf_imp_from, #sf_imp_to').on('change input', function () {
-        state.importFrom = String($('#sf_imp_from').val() || '');
-        state.importTo = String($('#sf_imp_to').val() || '');
-        clearTimeout(importPreviewTimer);
-        importPreviewTimer = setTimeout(runImportPreview, 300);
-    });
-    $('#sf_imp_all').on('click', function () {
-        state.importFrom = '';
-        state.importTo = '';
-        $('#sf_imp_from, #sf_imp_to').val('');
-        runImportPreview();
-    });
-    $('#sf_imp_title').on('change', function () {
-        state.titleMode = String($(this).val() || 'none');
-        persistSettings();
-        renderTitleModes();
-    });
     $('#sf_imp_ok').on('click', confirmImport);
 
     runImportPreview();
@@ -653,11 +694,125 @@ function afterRulesChanged() {
     importPreviewTimer = setTimeout(runImportPreview, 120);
 }
 
-/** 用 dryRun 只跑「切分 → 命中章节」，不动正文，用来给下拉框做即时预览。 */
+// ── 自定义皮肤 CSS ──────────────────────────────────────────────────────────
+
+const CUSTOM_CSS_TEMPLATE = `/* 只写 CSS。选择器用 body[data-sf-theme="custom"] 限定，
+   就不会影响酒馆本身。下面这些变量改完即时生效。 */
+body[data-sf-theme="custom"] {
+    --sf-bg: #0e1116;
+    --sf-fg: #e6edf3;
+    --sf-line: rgba(255, 255, 255, 0.12);
+    --sf-surface: rgba(255, 255, 255, 0.06);
+    --sf-surface-hi: rgba(255, 255, 255, 0.12);
+    --sf-surface-low: rgba(255, 255, 255, 0.03);
+    --sf-accent: #6ee7ff;
+    --sf-accent-fg: #04212b;
+    --sf-danger: #ff6b6b;
+    --sf-warn: #f0b429;
+    --sf-ok: #4ade80;
+    --sf-radius: 12px;
+}
+`;
+
+let themeDialogBackup = null;
+
+function closeThemeDialog(revert = false) {
+    clearTimeout(themePreviewTimer);
+    if (revert && themeDialogBackup) {
+        state.customCss = themeDialogBackup.css;
+        applyCustomCss(state.customCss);
+        applyTheme(themeDialogBackup.theme);
+    }
+    themeDialogBackup = null;
+    $('#sf_theme').remove();
+}
+
+function openCustomThemeDialog() {
+    if ($('#sf_theme').length) return;
+    themeDialogBackup = { css: state.customCss, theme: state.theme };
+    const html = `
+    <div id="sf_theme" class="sf-modal">
+        <div class="sf-modal-box sf-imp-box sf-theme-box">
+            <div class="sf-modal-head">
+                <b>自定义皮肤 CSS</b>
+                <div class="sf-modal-actions">
+                    <label class="menu_button sf-btn-sm" title="读一个 .css 文件进来">
+                        导入 .css
+                        <input id="sf_theme_file" type="file" accept=".css,.txt,.text" hidden />
+                    </label>
+                    <button type="button" id="sf_theme_tpl" class="menu_button sf-btn-sm">填模板</button>
+                    <button type="button" id="sf_theme_close" class="menu_button sf-btn-sm">关闭</button>
+                </div>
+            </div>
+            <div class="sf-imp-body">
+                <textarea id="sf_theme_css" class="sf-theme-css" spellcheck="false" placeholder="在这里写 CSS…"></textarea>
+                <div class="sf-imp-hint">
+                    可覆盖的变量：<br>
+                    <code>--sf-bg</code> <code>--sf-fg</code> <code>--sf-line</code>
+                    <code>--sf-surface</code> <code>--sf-surface-hi</code> <code>--sf-surface-low</code><br>
+                    <code>--sf-accent</code> <code>--sf-accent-soft</code> <code>--sf-accent-fg</code>
+                    <code>--sf-danger</code> <code>--sf-warn</code> <code>--sf-ok</code><br>
+                    <code>--sf-radius</code> <code>--sf-shadow</code> <code>--sf-overlay</code>
+                </div>
+            </div>
+            <div class="sf-modal-foot">
+                <button type="button" id="sf_theme_apply" class="menu_button sf-btn-primary">应用并启用</button>
+                <span id="sf_theme_msg" class="sf-foot-hint">边写边预览</span>
+            </div>
+        </div>
+    </div>`;
+    $('body').append(html);
+
+    const $ta = $('#sf_theme_css');
+    $ta.val(state.customCss || CUSTOM_CSS_TEMPLATE);
+    applyCustomCss($ta.val());
+    applyTheme('custom');
+
+    $ta.on('input', function () {
+        clearTimeout(themePreviewTimer);
+        const css = String($(this).val() || '');
+        themePreviewTimer = setTimeout(() => {
+            applyCustomCss(css);
+            applyTheme('custom');
+            $('#sf_theme_msg').text(css.trim() ? '预览中，点「应用并启用」保存' : 'CSS 是空的');
+        }, 250);
+    });
+    $('#sf_theme_tpl').on('click', function () {
+        $ta.val(CUSTOM_CSS_TEMPLATE).trigger('input');
+    });
+    $('#sf_theme_file').on('change', async function () {
+        const file = this.files?.[0];
+        this.value = '';
+        if (!file) return;
+        try {
+            $ta.val(await file.text()).trigger('input');
+            $('#sf_theme_msg').text(`已读入 ${file.name}`);
+        } catch (err) {
+            $('#sf_theme_msg').text(`读取失败：${err?.message || err}`);
+        }
+    });
+    $('#sf_theme_apply').on('click', function () {
+        state.customCss = String($ta.val() || '');
+        applyCustomCss(state.customCss);
+        applyTheme('custom');
+        persistSettings();
+        themeDialogBackup = null;
+        closeThemeDialog();
+        toast('success', '已启用自定义皮肤');
+    });
+    $('#sf_theme_close').on('click', () => closeThemeDialog(true));
+    $('#sf_theme').on('click', (e) => { if (e.target.id === 'sf_theme') closeThemeDialog(true); });
+}
+
+let themePreviewTimer = 0;
+
+/** 用 dryRun 只跑「切分 → 命中章节」，不动正文，用来在导入前预览目录。 */
 async function runImportPreview() {
     const $box = $('#sf_imp_preview');
+    const $toc = $('#sf_imp_toc');
     if (!$box.length) return;
     $box.removeClass('is-error is-warn').text('正在匹配章节…');
+    $toc.empty();
     await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
     if (!$('#sf_imp_preview').length) return;
 
@@ -667,7 +822,6 @@ async function runImportPreview() {
             name: state.importName,
             dryRun: true,
             chapRules: currentChapRules(),
-            chapRange: { from: state.importFrom, to: state.importTo },
         });
         const p = res.preview;
         if (!p.chapters) {
@@ -676,16 +830,13 @@ async function runImportPreview() {
             $('#sf_imp_ok').prop('disabled', true);
             return;
         }
-        const lines = [
-            `命中 <b>${p.chapters}</b> 章 · ${fmtChars(p.chars)}`,
-            `首章 ${esc(p.firstTitle)}`,
-            `末章 ${esc(p.lastTitle)}`,
-        ];
+        const lines = [`命中 <b>${p.chapters}</b> 章 · ${fmtChars(p.chars)}`];
         if (p.chapters === 1) {
             $box.addClass('is-warn');
             lines.push('<span class="sf-imp-tip">只切出 1 章，规则可能太窄（整本会变成一章）。</span>');
         }
         $box.html(lines.join('<br>'));
+        $toc.html(renderTocPreview(p.titles));
         $('#sf_imp_ok').prop('disabled', false);
         $('#sf_imp_hint').text(`将写入书库：${p.chapters} 章`);
     } catch (err) {
@@ -693,6 +844,21 @@ async function runImportPreview() {
         $('#sf_imp_hint').text('规则不可用');
         $('#sf_imp_ok').prop('disabled', true);
     }
+}
+
+/** 目录预览：章数不多就全列，多了只列头 40 + 尾 15，中间折起来。 */
+function renderTocPreview(titles) {
+    const list = Array.isArray(titles) ? titles : [];
+    if (!list.length) return '<div class="sf-toc-empty">没有章节</div>';
+    const head = list.length <= 60 ? list : list.slice(0, 40);
+    const tail = list.length <= 60 ? [] : list.slice(-15);
+    const row = (t, i) => `<div class="sf-toc-row"><span class="sf-toc-no">${i}</span><span class="sf-toc-title">${esc(t)}</span></div>`;
+    const parts = head.map((t, i) => row(t, i + 1));
+    if (tail.length) {
+        parts.push(`<div class="sf-toc-gap">… 中间省略 ${list.length - head.length - tail.length} 章 …</div>`);
+        tail.forEach((t, i) => parts.push(row(t, list.length - tail.length + i + 1)));
+    }
+    return parts.join('');
 }
 
 async function confirmImport() {
@@ -708,7 +874,6 @@ async function confirmImport() {
             corpusId,
             name,
             chapRules: currentChapRules(),
-            chapRange: { from: state.importFrom, to: state.importTo },
         });
         const report = importer.inspectCorpusStructure(pack);
         if (report.severity === 'error') {
@@ -756,7 +921,7 @@ async function runExport(scope) {
         return;
     }
     const pack = state.pack || await store.getCorpus(state.corpusId);
-    const scenes = flattenScenes(pack, scope).filter((s) => s.text);
+    const scenes = filterByChapter(flattenScenes(pack, scope), state.exportFrom, state.exportTo).filter((s) => s.text);
     if (!scenes.length) {
         toast('warning', '这个范围内没有可导出的幕。');
         return;

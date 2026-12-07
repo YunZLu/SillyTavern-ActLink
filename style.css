@@ -231,6 +231,17 @@ body[data-sf-theme="sakura"] {
     --dot-accent: #e881a6;
 }
 
+/* 自定义：色环，一眼看出是「自己调」 */
+.sf-theme-dot[data-theme="custom"] {
+    background: #1a1a20;
+    --dot-accent: transparent;
+}
+
+.sf-theme-dot[data-theme="custom"]::after {
+    inset: 4px;
+    background: conic-gradient(#ff6b6b, #f0b429, #4ade80, #6ee7ff, #a78bfa, #ff6b6b);
+}
+
 /* ── 弹窗 ───────────────────────────────────────────────────────────────── */
 /* 自成一体：不依赖宿主是否全局设了 border-box */
 .sf-modal,
@@ -621,27 +632,121 @@ body.sf-modal-open {
     box-sizing: border-box;
 }
 
-.sf-imp-range {
+/* 章节范围（导出用） */
+.sf-range {
     display: flex;
     align-items: center;
-    gap: 6px;
-    font-size: 1em;
+    gap: 5px;
+    flex-wrap: wrap;
+    font-size: 0.82em;
 }
 
-.sf-imp-range input {
-    width: 84px;
+.sf-range-label {
+    opacity: 0.6;
+}
+
+.sf-range input {
+    width: 62px;
     flex: 0 0 auto;
     text-align: center;
+    padding: 4px 6px;
 }
 
-.sf-imp-range .sf-btn-sm {
+.sf-range .sf-btn-sm {
     margin-left: auto;
     flex: 0 0 auto;
 }
 
-.sf-imp-sep {
+.sf-foot-range {
+    gap: 6px;
+}
+
+.sf-foot-range input {
+    width: 68px;
+    text-align: center;
+    padding: 4px 6px;
+}
+
+/* 导入前的目录预览 */
+.sf-imp-toc {
+    max-height: 30dvh;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    border: 1px solid var(--sf-line);
+    border-radius: var(--sf-radius-sm);
+    background: var(--sf-surface-low);
+    padding: 4px;
+}
+
+.sf-toc-row {
+    display: flex;
+    gap: 8px;
+    padding: 3px 6px;
+    font-size: 0.92em;
+    line-height: 1.55;
+    border-radius: 4px;
+}
+
+.sf-toc-row:nth-child(even) {
+    background: var(--sf-surface-low);
+}
+
+.sf-toc-no {
+    flex: none;
+    min-width: 2.2em;
+    text-align: right;
+    opacity: 0.5;
+    font-variant-numeric: tabular-nums;
+}
+
+.sf-toc-title {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.sf-toc-gap {
+    text-align: center;
+    font-size: 0.85em;
+    opacity: 0.55;
+    padding: 7px 0;
+}
+
+.sf-toc-empty {
+    padding: 10px;
     opacity: 0.6;
-    padding: 0 2px;
+    font-size: 0.9em;
+}
+
+/* 自定义皮肤 CSS 编辑器 */
+.sf-theme-box {
+    width: min(680px, 94vw);
+}
+
+.sf-theme-css {
+    width: 100%;
+    min-height: 300px;
+    max-height: 50dvh;
+    resize: vertical;
+    box-sizing: border-box;
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 0.82em;
+    line-height: 1.6;
+    padding: 10px 12px;
+    border-radius: var(--sf-radius-sm);
+    border: 1px solid var(--sf-line);
+    background: var(--sf-surface);
+    color: var(--sf-fg);
+}
+
+.sf-imp-hint code {
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 0.95em;
+    padding: 0 3px;
+    border-radius: 3px;
+    background: var(--sf-surface);
 }
 
 .sf-imp-preview {
@@ -961,8 +1066,37 @@ body.sf-modal-open {
         min-height: 42px;
     }
 
-    .sf-imp-range input {
-        width: 74px;
+    .sf-range input {
+        width: 66px;
+    }
+
+    .sf-foot-range input {
+        width: 66px;
+    }
+
+    .sf-imp-toc {
+        max-height: 34dvh;
+    }
+
+    .sf-theme-box {
+        height: 100%;
+    }
+
+    .sf-theme-box .sf-imp-body {
+        flex: 1;
+    }
+
+    .sf-theme-css {
+        flex: 1 1 auto;
+        min-height: 200px;
+        max-height: none;
+        font-size: 16px;
+    }
+
+    #sf_theme_apply {
+        flex: 1 1 100%;
+        min-height: 46px;
+        font-size: 0.95em;
     }
 
     .sf-rules-list {
