@@ -280,6 +280,17 @@ body[data-sf-theme="sakura"] {
     opacity: 1;
 }
 
+/* 召回跑完、填表还没来：算「阶段完成」，但还没收工 */
+.sf-pg-item[data-state="pre"] .sf-pg-dot {
+    background: var(--sf-ok);
+    opacity: 0.55;
+}
+
+.sf-pg-item[data-state="pre"] .sf-pg-val {
+    color: var(--sf-ok);
+    opacity: 0.85;
+}
+
 .sf-pg-item[data-state="error"] .sf-pg-dot {
     background: var(--sf-danger);
     opacity: 1;

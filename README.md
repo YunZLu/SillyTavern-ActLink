@@ -72,12 +72,27 @@ git clone https://github.com/YunZLu/SillyTavern-SceneForge
 
 | | 怎么进生成 | 干什么 | 写到哪里 |
 |---|---|---|---|
-| 龙血玄黄·数据库 | 没有 `generate_interceptor`，走 `GENERATION_AFTER_COMMANDS` / `CHAT_COMPLETION_PROMPT_READY` 等事件 | 交火召回、剧情推进、填表 | 自己的数据表 / 世界书 |
+| 龙血玄黄·数据库 | 没有 `generate_interceptor`，**直接卡住宿主的 `eventSource.emit`** | 交火召回、剧情推进、填表 | 自己的数据表 / 世界书 |
 | LoreCodex | manifest 里声明了 `generate_interceptor`，被酒馆串行调用 | 树检索 | `setExtensionPrompt('lorecodex_context', …)` |
 
-`CHAT_COMPLETION_PROMPT_READY` 是 `public/scripts/openai.js:1630` 发的，也就是
-**提示词组装完、请求发出前**，时间上严格晚于所有拦截器。两段天然串在一起，
-谁也不会覆盖谁，不需要（也没法）「让它们并发」。
+### 为什么它俩一定是一前一后，不可能并行
+
+数据库的 `installHostEventWaitGate_ACU` 是**替换 `eventSource.emit`** 的：
+碰上 `user_message_rendered` / `worldinfo_entries_loaded` / `generate_after_data`
+这几个事件，它先 `await` 派发监听器、再 `await wait()` 在里面做召回，
+**整个 emit 的 promise 要等召回做完才 resolve**，而酒馆 `await` 的正是这个 promise。
+
+这几个事件全都发生在 `runGenerationInterceptors`（`public/script.js:4505`）**之前**。
+所以真实顺序是：
+
+```
+点发送 → GENERATION_STARTED → 用户消息渲染【数据库召回，卡住】 → 世界书加载【数据库，卡住】
+      → 酒馆调拦截器【LoreCodex 检索】 → 组装提示词 → 请求 → 回复 → 【数据库填表】
+```
+
+前两段是数据库在宿主事件里插的队，第三段才是 LoreCodex。
+**并行没有意义也不可能**：两边都在改提示词，谁先谁后决定了对方能不能看见，
+硬拆只会让检索结果互相覆盖。
 
 > 早期版本这里有个「数据库 ∥ LoreCodex 并发」开关，那是按 Vector Storage 设计的；
 > 换成龙血玄黄·数据库之后它对不上号，已经删掉。
@@ -93,15 +108,19 @@ git clone https://github.com/YunZLu/SillyTavern-SceneForge
 生成的时候，顶部菜单栏下面会浮出一条小横条，显示两家到底在干什么：
 
 ```
-● 数据库 执行中 1.2s · 填表   ● LoreCodex 完成 1.8s   ✕
+● 数据库 召回 1.3s · 待填表   ● LoreCodex 执行中 0.8s   ✕
 ```
 
-- **执行中 1.2s · 填表**：正在跑，秒数实时跳，带阶段名（填表 / 召回 / 剧情 / 纪要 / 同步）
+- **准备中**：点完发送就出现，表示这一轮已经开了，数据库还没动手
+- **执行中 1.2s · 召回**：数据库正卡在宿主事件里做召回，秒数实时跳
+- **召回 1.3s · 待填表**：召回跑完了，填表要等回复出来之后才动手
+- **执行中 1.2s · 填表**：正在填表，阶段名还有 剧情 / 纪要 / 同步 / 正文优化
 - **完成 1.8s**：绿点 + 耗时
 - **失败 · 检索出错**：红点 + 一句短语（全文在悬停 title 和控制台里）
 - **已停止 / 已跳过 / 未参与**：灰掉
 
-浮层**只在真有一家跑起来时才出现**，不会每次生成先闪一个「排队」。
+浮层**从 `generation_started` 就出现**（以前要等真有一家跑起来才出现，
+于是数据库那段召回是「黑屏」，看着像什么都没发生）。两家都没装就不出现。
 
 **成功就淡出**（1.4 秒后自动消失），**失败就留一会儿**。LoreCodex 失败时会多一行按钮：
 
@@ -130,10 +149,17 @@ LoreCodex 同时失败多家时会**排队问**，不会互相顶掉；人走开
 
 | 状态 | 依据 |
 | --- | --- |
-| 执行中 | `registerTableFillStartCallback` 触发，或 `isTableFillInProgress()` 为真 |
+| 召回中 | 它卡住的宿主事件（`user_message_rendered` / `worldinfo_entries_loaded` / `generate_after_data` / `chat_completion_prompt_ready`）的 `emit` 还没 resolve |
+| 召回完成 | 上面那个 `emit` resolve 了，且耗时 ≥ 150ms（更短就当没这回事） |
+| 填表中 | `registerTableFillStartCallback` 触发，或 `isTableFillInProgress()` 为真 |
 | 完成 | `registerTableUpdateCallback` 触发，或「先看到在忙、现在不忙了」 |
 | 失败 | `getRecentPerformanceSpans()` 里新出现的 span 带 `metrics.success === false` |
 | 未参与 | 整轮（生成 + 之后 2 分钟）都没动静 |
+
+量召回耗时的方式是把 `eventSource.emit` 包一层。shujuku 会替换 `emit`，
+我们得套在**它的外面**才量得准 —— 它比我们加载得晚（`loading_order: 200`），
+所以每次生成开始都会重新检查一次，发现 `emit` 被换掉就再套一层
+（里面那层靠一个深度标记让路，不会重复计时）。
 
 因为**填表是在回复生成之后才跑的**，浮层会等到生成结束后继续盯 2 分钟；
 填表一开始浮层会重新出现，跑完再淡出。
@@ -316,6 +342,21 @@ style.css         面板样式
 
 ## 更新记录
 
+### v1.9.2
+- **修「一开始没有浮层，数据库跑完了浮层才出现」**。根因不是并发没做好，是**浮层出现得太晚**：
+  以前只在「真的有一家开始跑」时才 `show()`，而数据库的召回卡在
+  `user_message_rendered` / `worldinfo_entries_loaded` 这些**宿主事件**里，
+  那段时间浮层是空的 —— 用户只看到什么都没发生，然后 LoreCodex 突然冒出来
+- 现在 `generation_started` 就出现，数据库那格先写「准备中」
+- **新增召回阶段观测**：把 `eventSource.emit` 包一层（套在 shujuku 的壳外面），
+  量出它在被卡住的事件里花了多久 —— 于是能看到「执行中 1.2s · 召回」实时跳，
+  结束后变成「召回 1.3s · 待填表」，然后 LoreCodex 才开始
+- **顺手修掉两个假状态**：① 数据库的 table-update 回调偶尔在没开始填表时空放一发，
+  以前会记成「完成 0.0s」，看着像它跑过了；② 召回期间冒出来的 table-update
+  是在应用召回结果，以前会被误判成填表完成
+- 真实时间线（手机视口、走 UI 发送）：浮层从 4921ms 提前到 3720ms 出现，
+  也就是**从 `generation_started` 那一刻**就有，而不是等 LoreCodex
+
 ### v1.9.1
 - **静音开关改成「策略」并且默认打开**。之前那个勾只是显示数据库当前开没开，
   等于用户得自己先点一次才有用；而且数据库的静默模式存在它自己的 profile 里，
@@ -332,9 +373,9 @@ style.css         面板样式
 - **「数据库」认错人了，已换成龙血玄黄·数据库（`third-party/shujuku`）**。
   之前盯的是酒馆自带的 Vector Storage（`vectors_rearrangeChat`），而 shujuku 根本没有
   `generate_interceptor`，套壳套不到、它的通知也不走 toastr —— 所以弹窗一直没拦住
-- **删掉「数据库 ∥ LoreCodex 并发」开关**：那是按 Vector Storage 设计的。shujuku 在
-  `CHAT_COMPLETION_PROMPT_READY`（提示词组装完、请求发出前）才动手，时间上严格晚于
-  所有拦截器，两段天然串在一起，没有可并发的空间
+- **删掉「数据库 ∥ LoreCodex 并发」开关**：那是按 Vector Storage 设计的，对 shujuku 不适用
+  （当时以为它只在 `CHAT_COMPLETION_PROMPT_READY` 才动手，**这个判断是错的**，
+  它还会卡在更早的宿主事件上 —— 详见 v1.9.2）
 - **数据库状态改成观察它的公开 API**：填表开始/完成回调、`isTableFillInProgress()`、
   性能 span 里的 `metrics.success === false`。填表在回复之后才跑，所以浮层会在生成结束后
   继续盯 2 分钟，填表一开始重新出现
