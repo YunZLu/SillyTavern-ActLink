@@ -534,6 +534,8 @@ function resetSelection() {
 
 function renderManager() {
     if (!$('#sf_modal').length) return;
+    // 面板是 openManager 现搭的，开之前 renderBookSelect 还没地方写，必须在这里补一次
+    renderBookSelect();
     renderBookList();
     renderScopeSelect();
     renderDetail();
