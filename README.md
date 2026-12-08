@@ -65,25 +65,31 @@ git clone https://github.com/YunZLu/SillyTavern-SceneForge
 
 ## 数据库 ∥ LoreCodex 并发
 
-侧栏面板里有一个开关，就一件事：**让 LoreCodex 在向量召回还在跑的时候就开始检索**。
+侧栏面板里有一个开关，就一件事：**让 LoreCodex 在数据库召回还在跑的时候就开始检索**。
 
-原来这两段是串起来的——世界书加载完、向量召回算完，酒馆才调 LoreCodex 的拦截器，再等它检索一遍。
+原来这两段是串起来的——世界书加载完、数据库召回算完，酒馆才调 LoreCodex 的拦截器，再等它检索一遍。
 打开这个开关后，`generation_started` 一到就把 LoreCodex 拉起来跑，酒馆待会儿真调它时直接拿结果，
 不再跑第二遍。省下的是「召回耗时」和「LoreCodex 耗时」里较短的那一段。
 
-**不会冲突**，因为两家都不往 chat 数组里塞消息：
+**不会冲突**，因为两家都各写各的提示词槽位：
 
 | | 写到哪里 | 读什么 |
 |---|---|---|
-| Vector Storage | `setExtensionPrompt('3_vectors', …)` | 它自己的向量库 |
-| LoreCodex | `setExtensionPrompt('lorecodex_context', …)` | `getContext().chat`（不是传进来的数组） |
+| 数据库（龙血玄黄 / shujuku） | 它自己的提示词槽位 | 它自己的库 |
+| LoreCodex | `setExtensionPrompt('lorecodex_context', …)` | `getContext().chat` |
 
-各写各的提示词槽位，组装提示词时两个都读得到，谁先算完都不影响。所以「谁先插入」这件事根本不存在。
+组装提示词时两个槽位都会被读到，谁先算完都不影响。所以「谁先插入」这件事根本不存在。
 
-保底：提前那次报错、或者类型对不上（重 roll / 静默生成），就退回「酒馆来调时再跑一遍」，行为跟没开一样。
-LoreCodex 的拦截器被声明了两次（`lorecodex/` 和 `lorecodex.bak/`）时也只会跑一次。
+**有一个坑**：`generation_started` 那一刻，你刚打的这句话**还没进 chat**，而 LoreCodex 只认
+`getContext().chat`。所以插件会把它临时拼进去，同步调用完立刻拿掉 —— 中间没有任何 `await`，
+酒馆看不到这条临时消息。详见 [docs/parallel.md](docs/parallel.md)。
+
+保底：提前那次报错、或者类型对不上（重 roll / 滑动 / 继续 / 静默生成），就退回「酒馆来调时再跑一遍」，
+行为跟没开一样。LoreCodex 的拦截器被声明了两次（`lorecodex/` 和 `lorecodex.bak/`）时也只会跑一次。
 
 > 面板上那行小字会写「上一轮提前了 X 秒」，开着没生效（比如 LoreCodex 被停用）会直接说找不到拦截器。
+>
+> 想了解完整机制（正常流程、异常分支、不变量）看 [docs/parallel.md](docs/parallel.md)。
 
 ## 从幕回到聊天楼层（新建分支）
 
@@ -196,7 +202,8 @@ lib/store.js      IndexedDB 读写（自己的库 sceneforge_store_v1）
 lib/foreign.js    只读读取 LoreCodex 的书库（lorecodex_browser_store_v2）
 lib/core_utils.js 通用小工具
 lib/llm_flags.js  LLM 相关标记
-lib/parallel.js   数据库召回 ∥ LoreCodex 并发（一个开关，不碰 chat 数组）
+lib/parallel.js   数据库召回 ∥ LoreCodex 并发（套壳 + 临时拼消息，详见 docs/parallel.md）
+docs/parallel.md  并发机制详解：正常流程、异常分支、不变量
 style.css         面板样式
 ```
 
