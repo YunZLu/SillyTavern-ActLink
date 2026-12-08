@@ -112,7 +112,8 @@ const msgs = Array.isArray(ctx?.chat) && ctx.chat.length ? ctx.chat : (Array.isA
 ### 2.2 「拼消息」那一步的细节
 
 ```js
-const fake = { name, is_user: true, is_system: false, mes: text, send_date, extra: {} };
+const fake = { name, is_user: true, is_system: false,
+               mes: ctx.substituteParams(text), send_date, extra: {} };
 chat.push(fake);
 try {
     run = fire(type, chat);      // 同步调用 orig(...)
@@ -122,6 +123,10 @@ try {
     if (chat.length !== before) console.warn(...);
 }
 ```
+
+`mes` 一定要过一遍 `substituteParams`：酒馆真正入楼时会做（`script.js:5823`），
+不过的话句子里带 `{{user}}` / `{{char}}` 时，LoreCodex 拿到的是没展开的原文。
+`USER_INPUT` 正则那一道拿不到（酒馆没暴露 `getRegexedString`），这是已知的剩余差异。
 
 为什么这样是安全的：
 

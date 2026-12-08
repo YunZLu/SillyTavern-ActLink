@@ -31,6 +31,13 @@ function makeEmitter() {
 const emitter = makeEmitter();
 let textarea = '';
 const ctx = { chat, name1: 'User', name2: 'AI', chatId: 'chat-1', eventSource: emitter };
+// 酒馆的 getContext() 里真的有 substituteParams（scripts/st-context.js:162）。
+// 这里按它最常用的四个宏做等价实现，用来验证「假消息的 mes 有没有过这一道」。
+ctx.substituteParams = (s) => String(s)
+    .replace(/\{\{user\}\}/gi, ctx.name1)
+    .replace(/\{\{char\}\}/gi, ctx.name2)
+    .replace(/<USER>/gi, ctx.name1)
+    .replace(/<BOT>/gi, ctx.name2);
 globalThis.window = { SillyTavern: { getContext: () => ctx } };
 globalThis.document = { getElementById: (id) => (id === 'send_textarea' ? { value: textarea } : null) };
 
@@ -44,6 +51,7 @@ async function runLoreRetrieval(chatArg, tag) {
     const c = window.SillyTavern.getContext();
     const msgs = Array.isArray(c?.chat) && c.chat.length ? c.chat : (Array.isArray(chatArg) ? chatArg : []);
     const hit = lastUser(msgs);
+    lc.captured = hit ? { ...hit } : null;
     lc.log.push({ t: rel(), fn: 'retrieval', phase: 'query', tag, query: hit?.mes || '', idx: msgs.indexOf(hit), chatLen: msgs.length });
     if (lc.running) {
         try { lc.activeAbort?.abort(); } catch { /* ignore */ }
@@ -248,7 +256,94 @@ async function F() {
     out({ scenario: 'F 同轮调两次', interceptorCalls: lc.calls, staleAborts: lc.aborts, injected: lc.injected, log: lc.log });
 }
 
-const scenarios = { A, B, B2, C, D, E, F, G, H, I };
+// ---------- J：真实消息 vs 假消息，逐字段对比 ----------
+// 下面三个函数逐字抄自 lorecodex/extension/st-tree-lore/index.js:331-356 / 1065-1072 / 384-398
+const AUTO_STRIP_TAG_RE = /<([^\s<>/"'=]*(?:think|thought|cot|reason|analy|scratchpad|monolog|inner_|plan|reflect|ooc|status|hud|panel|style|script|updatevar|tableedit|details|recall|supplement|bbi_image|source_reference|思考|思维|推理|推演|分析|构思|草稿|自检|内心|心里话|独白|幕后|状态栏|面板|变量)[^\s<>/"'=]*)(?:\s[^>]*)?>[\s\S]*?<\/\1\s*>/gi;
+
+function cleanMessage(mes, stripTags = '') {
+    if (!mes) return '';
+    let s = String(mes);
+    s = s.replace(AUTO_STRIP_TAG_RE, '');
+    s = s.replace(/```html[\s\S]*?```/gi, '').replace(/<[^>]+>/g, '');
+    return s.replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function buildRetrievalInput(chat, stripTags = '') {
+    const lastUserMsg = (chat || []).filter((m) => m && m.is_user && !m.is_system && m.mes).slice(-1)[0];
+    const rawQ = lastUserMsg ? cleanMessage(lastUserMsg.mes, stripTags) : '';
+    const query = rawQ.length <= 3500 ? rawQ : (rawQ.slice(0, 1200) + '\n…\n' + rawQ.slice(-2300));
+    return { query };
+}
+
+function collectRecentChat(chat, maxTurns = 5, stripTags = '') {
+    const turns = Math.max(1, Number(maxTurns) || 5);
+    return (chat || [])
+        .filter((m) => m && !m.is_system && m.mes && !String(m.mes).startsWith('[Pi 工作流]'))
+        .slice(-(turns * 2))
+        .map((m) => ({ role: m.is_user ? 'user' : 'assistant', name: m.name || '', text: cleanMessage(m.mes, stripTags) }))
+        .filter((m) => m.text);
+}
+
+async function J() {
+    const cases = [
+        { label: '纯文本', raw: '第二句' },
+        { label: '带宏', raw: '{{user}} 抓住 {{char}} 的手' },
+        { label: '带标签', raw: '<div>旁白</div>{{user}} 笑了' },
+    ];
+
+    setEnabled(true);
+    const rows = [];
+
+    for (const { label, raw } of cases) {
+        chat.length = 0;
+        primePrevTurn();
+        lc.log.length = 0;
+        lc.calls = 0;
+        lc.captured = null;
+        lc.injected = '';
+        textarea = raw;
+
+        // 走真路径：让 parallel.js 自己 push，假 LoreCodex 在同步读 ctx.chat 时抓下来
+        await emitter.emit('generation_started', 'normal', {}, false);
+        const fake = lc.captured;
+
+        // 酒馆真流程会造出来的那条（script.js:5815-5853）
+        const real = { name: ctx.name1, is_user: true, is_system: false, mes: ctx.substituteParams(raw), send_date: '2026-12-09T00:00:00.000Z', extra: { isSmallSys: false } };
+
+        const base = [{ name: 'User', is_user: true, is_system: false, mes: '第一句', extra: {} }, { name: 'AI', is_user: false, is_system: false, mes: '回复一', extra: {} }];
+        const qReal = buildRetrievalInput([...base, real]).query;
+        const qFake = buildRetrievalInput([...base, fake]).query;
+        const rcReal = collectRecentChat([...base, real]).slice(-1)[0];
+        const rcFake = collectRecentChat([...base, fake]).slice(-1)[0];
+
+        rows.push({
+            case: label,
+            input: raw,
+            pushed_by_plugin: fake,
+            mes_real: real.mes,
+            mes_fake: fake?.mes,
+            mes_equal: real.mes === fake?.mes,
+            query_real: qReal,
+            query_fake: qFake,
+            query_equal: qReal === qFake,
+            recentChat_equal: JSON.stringify(rcReal) === JSON.stringify(rcFake),
+            fields: {
+                name: [real.name, fake?.name],
+                is_user: [real.is_user, fake?.is_user],
+                is_system: [real.is_system, fake?.is_system],
+                send_date: [typeof real.send_date, typeof fake?.send_date],
+                extra: [Object.keys(real.extra), Object.keys(fake?.extra || {})],
+            },
+        });
+
+        await sleep(320);
+        await emitter.emit('generation_ended', 0);
+    }
+
+    out({ scenario: 'J 真实消息 vs 假消息', rows });
+}
+
+const scenarios = { A, B, B2, C, D, E, F, G, H, I, J };
 const which = (process.argv[2] || 'A').toUpperCase();
 await scenarios[which]();
 
