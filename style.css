@@ -310,6 +310,11 @@ body[data-sf-theme="sakura"] {
     color: var(--sf-danger);
 }
 
+/* 我们的浮层出来时，把 LoreCodex 自己的进度条藏掉，别两个一起飘 */
+body.sf-pg-on .lorecodex-progress {
+    display: none !important;
+}
+
 @keyframes sf-pg-pulse {
     0%, 100% { opacity: 1; }
     50% { opacity: 0.3; }
