@@ -192,6 +192,140 @@ body[data-sf-theme="sakura"] {
     margin-bottom: 4px;
 }
 
+/* ── 数据库 / LoreCodex 进度浮层 ─────────────────────────────────────────── */
+.sf-pg {
+    position: fixed;
+    left: 50%;
+    top: 96px;
+    z-index: 30000;
+    max-width: min(92vw, 420px);
+    padding: 6px 10px;
+    border: 1px solid var(--sf-line);
+    border-radius: 14px;
+    background: var(--sf-bg);
+    color: var(--sf-fg);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    font-size: 0.76em;
+    line-height: 1.35;
+    opacity: 0;
+    pointer-events: none;
+    transform: translate(-50%, 8px);
+    transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.sf-pg.is-on {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translate(-50%, 0);
+}
+
+.sf-pg-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.sf-pg-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    white-space: nowrap;
+}
+
+.sf-pg-dot {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: currentColor;
+    opacity: 0.35;
+}
+
+.sf-pg-name {
+    font-weight: 600;
+}
+
+.sf-pg-val {
+    font-style: normal;
+    font-variant-numeric: tabular-nums;
+    opacity: 0.7;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 11em;
+}
+
+.sf-pg-item[data-state="running"] .sf-pg-dot {
+    background: var(--sf-accent);
+    opacity: 1;
+    animation: sf-pg-pulse 1s ease-in-out infinite;
+}
+
+.sf-pg-item[data-state="ok"] .sf-pg-dot {
+    background: var(--sf-ok);
+    opacity: 1;
+}
+
+.sf-pg-item[data-state="error"] .sf-pg-dot {
+    background: var(--sf-danger);
+    opacity: 1;
+}
+
+.sf-pg-item[data-state="error"] .sf-pg-val {
+    color: var(--sf-danger);
+    opacity: 1;
+}
+
+.sf-pg-item[data-state="skipped"],
+.sf-pg-item[data-state="idle"] {
+    opacity: 0.45;
+}
+
+.sf-pg-item.is-current .sf-pg-name {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+}
+
+.sf-pg-acts {
+    display: none;
+    gap: 6px;
+    margin-top: 6px;
+}
+
+.sf-pg.has-error .sf-pg-acts {
+    display: flex;
+}
+
+.sf-pg-btn {
+    flex: 1;
+    min-height: 0;
+    padding: 3px 8px;
+    font-size: 1em;
+    line-height: 1.5;
+}
+
+.sf-pg-btn-stop {
+    color: var(--sf-danger);
+}
+
+@keyframes sf-pg-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.3; }
+}
+
+@media (max-width: 600px) {
+    .sf-pg {
+        font-size: 0.8em;
+        padding: 5px 9px;
+    }
+
+    .sf-pg-row {
+        gap: 10px;
+    }
+}
+
 /* 主题选择 */
 .sf-themerow {
     display: flex;

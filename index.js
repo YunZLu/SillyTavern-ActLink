@@ -12,7 +12,7 @@ import * as importer from './lib/importer.js';
 import * as store from './lib/store.js';
 import * as foreign from './lib/foreign.js';
 import * as rulesLib from './lib/rules.js';
-import * as parallel from './lib/parallel.js';
+import * as progress from './lib/progress.js';
 import { flattenScenes, filterByChapter, listVolumes } from './lib/scenes.js';
 
 const ctxOf = () => window.SillyTavern.getContext();
@@ -287,51 +287,44 @@ function injectDrawer() {
     });
     $('#sf_open_manager').on('click', () => openManager());
     $('#sf_export').on('click', () => runExport(state.scope));
-    $('#sf_par').prop('checked', state.parallelLore).on('change', async function () {
+    progress.install();
+    progress.setParallel(state.parallelLore);
+    $('#sf_par').prop('checked', state.parallelLore).on('change', function () {
         state.parallelLore = $(this).prop('checked');
         persistSettings();
-        applyParallel();
+        progress.setParallel(state.parallelLore);
+        renderParStat();
     });
-    applyParallel();
+    renderParStat();
+    // 两家的拦截器可能比我们加载得晚，先盯一会儿把状态行补对
+    let parTick = 0;
+    const parTimer = setInterval(() => {
+        parTick += 1;
+        renderParStat();
+        const has = progress.available();
+        if ((has.db && has.lore) || parTick > 30) clearInterval(parTimer);
+    }, 500);
+    ctxOf().eventSource?.on('generation_started', () => setTimeout(renderParStat, 0));
     // 跑完一轮把「提前了多少」写出来，否则用户看不出这个开关到底有没有生效
     ctxOf().eventSource?.on('generation_ended', () => {
-        const last = parallel.state.last;
-        if (!state.parallelLore || !last) return;
-        $('#sf_par_stat').text(`上一轮 LoreCodex 提前 ${(last.headMs / 1000).toFixed(2)}s 开跑（酒馆调它的时候它已经跑了这么久）`);
+        if (!state.parallelLore || !progress.state.headMs) return;
+        $('#sf_par_stat').text(`上一轮 LoreCodex 提前 ${(progress.state.headMs / 1000).toFixed(2)}s 开跑（酒馆调它的时候它已经跑了这么久）`);
     });
 }
 
-/** 一个开关：LoreCodex 和向量召回并发。开不起来就当没开，不影响聊天。 */
-function applyParallel() {
-    if (!state.parallelLore) {
-        try { parallel.setEnabled(false); } catch (_) { /* 没装成功过，无所谓 */ }
-        $('#sf_par_stat').text('');
-        return;
-    }
-    try {
-        // 不在这里拦「找不到拦截器」：LoreCodex 可能比我们加载得晚，
-        // 模块会在每次 generation_started 重新套壳，等它出现就自动接上
-        parallel.setEnabled(true);
-    } catch (err) {
-        $('#sf_par_stat').text(`开启失败：${err?.message || err}`);
-        console.warn('[SceneForge] 并发开关没开成', err);
-        return;
-    }
-    renderParStat();
-    // 面板刚打开时 LoreCodex 可能还没定义，盯一小会儿把状态行补对
-    let n = 0;
-    const timer = setInterval(() => {
-        n += 1;
-        renderParStat();
-        if (parallel.available() || n > 20) clearInterval(timer);
-    }, 500);
-}
-
+/**
+ * 进度浮层是常驻的（两家都在就显示），这个开关只管「LoreCodex 要不要提前起跑」。
+ * 找不到拦截器就在状态行点名，不影响生成。
+ */
 function renderParStat() {
-    if (!state.parallelLore) return;
-    $('#sf_par_stat').text(parallel.available()
+    const has = progress.available();
+    const miss = [];
+    if (!has.db) miss.push('数据库（Vector Storage）');
+    if (!has.lore) miss.push('LoreCodex');
+    const base = state.parallelLore
         ? '已开：LoreCodex 从「生成开始」就起跑，不等向量召回跑完。'
-        : '已开，但还没找到 LoreCodex 的拦截器（可能还在加载，或它在扩展列表里被停用了）。');
+        : '浮层照样显示两家进度；勾上可以让 LoreCodex 提前起跑。';
+    $('#sf_par_stat').text(miss.length ? `${base} 没找到：${miss.join('、')}` : base);
 }
 
 function loadSettings() {
