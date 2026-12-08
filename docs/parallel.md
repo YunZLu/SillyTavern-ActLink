@@ -60,6 +60,20 @@ const msgs = Array.isArray(ctx?.chat) && ctx.chat.length ? ctx.chat : (Array.isA
 `ctx.chat` 非空时**永远优先用它**，我们传进去的那个 `chat` 参数会被无视。
 所以「拼一个数组传给它」是没用的，必须让 `ctx.chat` 本身带上这句话。
 
+### 1.4 但它有两趟活，只有一趟吃得到临时消息
+
+拦截器里是 `Promise.allSettled` 并发的两件事（`index.js:1462-1465`）：
+
+| 活 | 什么时候读 `ctx.chat` | 临时消息还在吗 |
+|---|---|---|
+| `runLoreRetrieval`（翻书） | 第一个 `await` 之前（`:1097-1098`） | **在**，拿到本轮这句话 |
+| `runLoreSenseWorldbook`（世界书语义召回） | 两次 `await` 之后（`:1338`、`:1347-1348`） | **不在**，拿到上一句 |
+
+所以开关打开时，翻书那趟是对的，世界书那趟会慢一拍。
+这是本插件**改不掉**的（要改得动 LoreCodex 的读取时机，或者让临时消息活到它读完——
+那就会被 `saveChatConditional` 存进聊天记录）。见 §8。
+
+
 ---
 
 ## 2. 正常分支
@@ -82,6 +96,8 @@ const msgs = Array.isArray(ctx?.chat) && ctx.chat.length ? ctx.chat : (Array.isA
    ├─ （世界书 / 数据库召回 …… 几秒）
    │
    ├─ 酒馆调 loreCodexGenerateInterceptor ──────────────► wrapped()
+   │     · **先吃掉本轮**：pendingType 清空 + 停掉 watch
+   │       （不然消息一进 chat，watch / message_sent 会再起跑一次）
    │     · 记下酒馆给的 abort
    │     · run 存在且 type 对得上 → await run.promise（这一发已经在跑/跑完了）
    │     · 失败过？→ 老老实实再跑一遍 orig()
@@ -148,6 +164,10 @@ else                         → 已经用过，什么都不做
 `runGenerationInterceptors` 会照清单挨个 await，同一个全局函数被调两次。
 第二遍走 `used` 分支，直接返回，不会真的检索两次。
 
+还有一条更隐蔽的重复起跑：§4.7 的 watch 路径下，酒馆已经调过壳子了，消息才进 chat，
+10ms 轮询会把它当成「新消息来了」再起跑一次。所以 `wrapped()` 一进来就把本轮吃掉
+（`pendingType` 清空 + `stopWatch()`），`message_sent` 那条兜底也不会再补一发。
+
 ---
 
 ## 4. 异常分支
@@ -163,8 +183,11 @@ else                         → 已经用过，什么都不做
 | 4.7 | 正常发送但输入框没字 | `kick()` 返回 false → 起 watch | 10ms 轮询 `chat`，等真消息进来再跑；5 秒还没等到就放手 |
 | 4.8 | 临时消息没清干净 | `finally` 里核对 `chat.length` | 打 `console.warn`，不静默 |
 | 4.9 | 拦截器被别家重新赋值 | `kick()` 每次都会 `wrap()`（幂等，看 `__sfParallel` 标记） | 下一轮自动补回，不用重启 |
-| 4.10 | `quiet` 生成 | `onStarted` 里直接 return | LoreCodex 自己也对 quiet 直接 return，没必要提前 |
+| 4.10 | `quiet` 生成 | `onStarted` 里只记 `lastWasQuiet` 就 return，不碰 `run` / 闸门；`onEnded` 见到这个标记也不清 | 中途的 quiet 生成（别的插件做摘要之类）不会把主线这一轮搞丢。LoreCodex 自己也对 quiet 直接 return，没必要提前 |
 | 4.11 | 数据库召回失败 | **不参与** | 见下 |
+| 4.12 | 数据库先替我们建了楼（末尾已经是同一句） | `kick()` 的 1b 分支：直接拿真 chat 起跑，不再拼 | 不会出现重复楼层，检索缓存键也不会漂一位 |
+| 4.13 | 数据库整表替换 `chat`（填表边界提交） | 不参与；watch 只看「变长 + 末尾是 user」 | **会误判**成新消息，拿别人的楼去检索。见 §8 |
+| 4.14 | 按停止后立刻再发一条 | `onStopped` 停 watch；但上一趟检索仍在飞（LoreCodex 不给取消接口） | 新一轮会撞上 LoreCodex 的单飞守卫 → 它 abort 旧的并**清空注入** → 这一轮没有检索内容。见 §8 |
 
 ### 4.11 关于数据库失败
 
@@ -182,10 +205,14 @@ else                         → 已经用过，什么都不做
 改这个文件时，下面几条不能被破坏：
 
 1. **一轮里 LoreCodex 最多真跑一次**（正常 1 次，提前跑失败时 2 次）。
+   唯一例外是 §8 的停止场景：上一趟停不掉，下一轮会被 LoreCodex 自己挡掉。
 2. **`kick()` 执行前后 `chat.length` 必须相等**（拼消息必须成对 push/splice）。
 3. **任何异常都不能阻止生成继续**（唯一例外是用户主动按停止）。
 4. **关掉开关 = 完全等同没装**：`uninstall()` 会解绑所有监听并 `unwrap()` 还原全局函数。
 5. **不接管任何提示消息**：不碰 toastr、不碰数据库的通知气泡、不改它们的设置。
+6. **酒馆一旦调了壳子，这一轮就不再自己起跑**：`wrapped()` 进来先清 `pendingType` 并停 watch。
+7. **`generation_started` 尽量排在最前**（`makeFirst`）：酒馆是逐个 await 监听器的，
+   排在数据库后面 = 重叠为 0。
 
 ---
 
@@ -199,6 +226,9 @@ else                         → 已经用过，什么都不做
 | `type` 四种取值 | `normal` 提前起跑；`swipe` / `regenerate` / `continue` 都不起跑，各被调用 1 次 |
 | 提前跑抛错 | 日志出现「提前跑失败，这一轮改回酒馆正常调用」，随后重跑一次 |
 | 关掉开关 | `window.loreCodexGenerateInterceptor.__sfParallel` 为 `undefined` |
+| 中途来一次 `quiet` 生成 | 主线这一轮仍然只跑 1 次，注入不丢（v1.8.7 起） |
+| 数据库先建了同一句楼 | 检索时 `chat.length` 不多一条，`idx` 就是真实楼层（v1.8.7 起） |
+| 面板注入之后再打开开关 | 起跑点仍在数据库之前（靠 `makeFirst`，v1.8.7 起） |
 
 ---
 
@@ -211,3 +241,28 @@ else                         → 已经用过，什么都不做
   就退化成 §4.7 的「盯 chat」路径，重叠会少一些，但不会检索错。
 - **`chat` 数组必须是同一个引用**：`getContext().chat` 如果在某一轮被整体替换成新数组，
   这一轮的 `baseLen` 判断会失效 —— 表现是多等一会儿（走 watch），不会出错。
+
+---
+
+## 8. 改不掉的两条（要改得动 LoreCodex）
+
+这两条是 v1.8.7 实测确认的，**不是本文件能修的**，写在这里免得下次又当成 bug 查。
+
+### 8.1 世界书语义召回会慢一拍（§1.4）
+
+`runLoreSenseWorldbook` 读 `ctx.chat` 的时候临时消息已经没了，它拿到的是上一句。
+只有两种解法，都要付代价：
+
+- 让临时消息活到它读完 → 中途 `sendMessageAsUser` 的 `saveChatConditional` 会把它写进聊天记录；
+- 不拼临时消息、等真消息进 chat 再起跑 → 起跑点被推到 `GENERATION_AFTER_COMMANDS` 之后
+  （数据库正是在那里召回），重叠直接归零。
+
+所以现在选的是「翻书那趟提前、世界书那趟慢一拍」。不想要这个偏差，就把 LoreCodex 的
+LoreSense 关掉，或者把这个开关关掉。
+
+### 8.2 按停止之后，下一轮可能整轮没检索（§4.14）
+
+`runLoreRetrieval` 有单飞守卫：已经在跑就直接 abort 旧的 + `clearInjection` + return
+（`index.js:1080-1087`）。我们停不掉它（没取消接口），所以用户「停止 → 立刻再发」时，
+新一轮会撞上还在飞的旧检索，被守卫清空。这是 LoreCodex 自己的行为，开关关掉也一样，
+只是关掉时不会提前起跑、撞上的概率低一些。
