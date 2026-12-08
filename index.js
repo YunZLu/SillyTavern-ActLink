@@ -330,7 +330,7 @@ function applyParallel() {
 function renderParStat() {
     if (!state.parallelLore) return;
     $('#sf_par_stat').text(parallel.available()
-        ? '已开：用户消息一进 chat 就让 LoreCodex 起跑，不等数据库召回跑完。'
+        ? '已开：LoreCodex 从「生成开始」就起跑，不等数据库召回跑完。'
         : '已开，但还没找到 LoreCodex 的拦截器（可能还在加载，或它在扩展列表里被停用了）。');
 }
 

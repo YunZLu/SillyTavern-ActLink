@@ -210,15 +210,30 @@ style.css         面板样式
 
 ## 更新记录
 
+### v1.8.2
+- **修「更新完还是等数据库召回完才翻书」**：v1.8.1 把起跑时机从 `generation_started`
+  挪到了 `user_message_rendered`，那是错的。实测（真实发送）：
+
+  ```
+  4514ms  GENERATION_STARTED        chat=0   ← 最早，拦截器之前
+  4664ms  → 酒馆来调 lore 拦截器
+  4670ms  chat.length → 1                    ← 新消息比拦截器还晚 6ms 才进 chat
+  4883ms  MESSAGE_SENT              chat=1
+  4897ms  USER_MESSAGE_RENDERED     chat=1
+  ```
+
+  酒馆调拦截器比 `message_sent` / `user_message_rendered` 都早，挂在后面两个事件上
+  等于没提前 —— 拦截器已经被调过、并且老老实实跑完一遍了，我们才醒过来。
+  **只有 `generation_started` 在拦截器之前**，所以改回 v1.8.0 的起跑点
+- 单元验证：`generation_started` 一发出，LoreCodex 立刻开跑（842ms），
+  酒馆 1143ms 才来调，直接等这一发的结果，只跑一次
+- 新消息晚 6ms 才进 chat 不影响：LoreCodex 读的是 `getContext().chat`，
+  等它真正开始检索时消息早就在了
+
 ### v1.8.1
 - **整体回退到 v1.8.0 那版**：只有「数据库 ∥ LoreCodex 并发」一个开关，没有进度浮层、
   没有对任何插件弹窗的接管、没有重试/跳过按钮。停止就是酒馆自己的停止键。
   v1.9.x 那一串（浮层、静默接管、超时重试）全部撤掉，需要的话在 `v1.9.5` 标签里
-- 唯一改动：**起跑时机从 `generation_started` 挪到 `user_message_rendered`**。
-  实测 `GENERATION_STARTED` 发出来的时候 chat 里还没有刚发的这句话（消息要等
-  `MESSAGE_SENT` 才进去），在那时提前跑等于拿上一句去检索。`user_message_rendered`
-  是「这句话已经在 chat 里」的最早时刻，实测提前 0~10ms，重叠 1.5s 左右
-- 实测：召回 5075~7620ms，检索 5071~6658ms，重叠 1583ms，无报错
 
 ### v1.8.0
 - **新增「数据库 ∥ LoreCodex 并发」开关**：向量召回还在跑的时候就让 LoreCodex 开始检索，两段重叠。
