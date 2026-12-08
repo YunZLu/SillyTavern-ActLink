@@ -1,7 +1,8 @@
 /**
  * SceneForge 分幕工坊
  * 只做三件事：把小说切成幕（离线切分，不花 API）→ 预览书库与幕 → 把幕按楼层导入聊天记录。
- * 切分引擎移植自 LoreCodex（MIT）的 importer.js，书库与 LoreCodex 共用同一个 IndexedDB。
+ * 切分引擎移植自 LoreCodex（MIT）的 importer.js。
+ * 书库是自己的（sceneforge_store_v1），LoreCodex 的书只读借来看，不共用、不写入。
  *
  * 注意：不要 import '/script.js' 或 '/scripts/extensions.js'。
  * 这两个模块带顶层 await，从扩展里再 import 会和 ST 启动流程互相等待而永久挂起（面板就是不出现）。
@@ -9,6 +10,7 @@
  */
 import * as importer from './lib/importer.js';
 import * as store from './lib/store.js';
+import * as foreign from './lib/foreign.js';
 import * as rulesLib from './lib/rules.js';
 import { flattenScenes, filterByChapter, listVolumes } from './lib/scenes.js';
 
@@ -16,14 +18,22 @@ const ctxOf = () => window.SillyTavern.getContext();
 
 const MODULE_KEY = 'scene_forge';
 
+// 只读的别人的书在 state.corpusId 里带前缀，避免和自己库里的同名 id 撞车
+const FOREIGN_PREFIX = 'lc:';
+const isForeignId = (id) => String(id || '').startsWith(FOREIGN_PREFIX);
+const foreignKey = (id) => `${FOREIGN_PREFIX}${id}`;
+const rawId = (id) => (isForeignId(id) ? String(id).slice(FOREIGN_PREFIX.length) : String(id || ''));
+
 const state = {
     corpora: [],
+    foreignCorpora: [],
     corpusId: '',
     pack: null,
     scope: '',
     sceneIndex: -1,
     sceneQuery: '',
     readerOpen: false,
+    readerHeight: 0,
     exportSet: [],
     titleMode: 'none',
     theme: 'auto',
@@ -90,50 +100,74 @@ function uuidv4() {
 
 // ── 书库列表 ────────────────────────────────────────────────────────────────
 
+/** 自己库里的 + LoreCodex 里能借来看的，一起列出来。 */
 async function refreshCorpora() {
     state.corpora = await store.listCorpora();
-    if (state.corpusId && !state.corpora.some((c) => c.id === state.corpusId)) state.corpusId = '';
-    if (!state.corpusId && state.corpora.length) state.corpusId = state.corpora[0].id;
+    try {
+        state.foreignCorpora = await foreign.listCorpora();
+    } catch (err) {
+        console.warn('[SceneForge] 读取 LoreCodex 书库失败', err);
+        state.foreignCorpora = [];
+    }
+    const known = new Set([
+        ...state.corpora.map((c) => c.id),
+        ...state.foreignCorpora.map((c) => foreignKey(c.id)),
+    ]);
+    if (state.corpusId && !known.has(state.corpusId)) state.corpusId = '';
+    if (!state.corpusId) {
+        // 优先选自己的书；一本都没有时退而显示能借看的，总比空着强
+        state.corpusId = state.corpora[0]?.id || (state.foreignCorpora[0] ? foreignKey(state.foreignCorpora[0].id) : '');
+    }
     renderCorpusSelect();
     await loadCurrentPack();
 }
 
 async function loadCurrentPack() {
-    state.pack = state.corpusId ? await store.getCorpus(state.corpusId) : null;
+    if (!state.corpusId) state.pack = null;
+    else if (isForeignId(state.corpusId)) state.pack = await foreign.getCorpus(rawId(state.corpusId));
+    else state.pack = await store.getCorpus(state.corpusId);
     state.sceneIndex = -1;
     renderPanelMeta();
 }
 
 function currentCorpusMeta() {
+    if (isForeignId(state.corpusId)) return state.foreignCorpora.find((c) => c.id === rawId(state.corpusId)) || null;
     return state.corpora.find((c) => c.id === state.corpusId) || null;
 }
 
 function renderCorpusSelect() {
     const $sel = $('#sf_corpus');
     if (!$sel.length) return;
-    if (!state.corpora.length) {
+    if (!state.corpora.length && !state.foreignCorpora.length) {
         $sel.html('<option value="">（暂无书库，请先导入）</option>');
         return;
     }
-    $sel.html(state.corpora.map((c) => {
+    const opt = (c, id, tag) => {
         const scenes = c.indexData?.stats?.scenes ?? 0;
-        return `<option value="${esc(c.id)}"${c.id === state.corpusId ? ' selected' : ''}>${esc(c.config?.name || c.id)}（${scenes} 幕）</option>`;
-    }).join(''));
+        return `<option value="${esc(id)}"${id === state.corpusId ? ' selected' : ''}>${esc(c.config?.name || c.id)}（${scenes} 幕）${tag}</option>`;
+    };
+    let html = state.corpora.map((c) => opt(c, c.id, '')).join('');
+    if (state.foreignCorpora.length) {
+        html += `<optgroup label="来自 LoreCodex（只读）">${state.foreignCorpora.map((c) => opt(c, foreignKey(c.id), ' · 只读')).join('')}</optgroup>`;
+    }
+    $sel.html(html);
 }
 
 function renderPanelMeta() {
     const $meta = $('#sf_meta');
     const $btn = $('#sf_export');
     if (!state.pack) {
-        $meta.text('未选择书库');
+        $meta.text(state.corpusId ? '书库读取失败，试试刷新' : '未选择书库');
         $btn.prop('disabled', true).text('导出当前幕到聊天记录');
         return;
     }
     const all = flattenScenes(state.pack);
-    const picked = filterByChapter(all, state.exportFrom, state.exportTo);
-    const chars = state.pack.indexData?.stats?.total_chars ?? 0;
-    const tail = picked.length ? `0–${Math.max(picked.length - 1, 0)} 楼` : '没有可导出的幕';
-    $meta.text(`共 ${all.length} 幕 · 导出 ${picked.length} 幕（${tail}）· ${fmtChars(chars)}`);
+    // 导出多少就算多少：分卷 + 章节范围都算进去，字数按幕累加，不是全书的 total_chars
+    const picked = filterByChapter(flattenScenes(state.pack, state.scope), state.exportFrom, state.exportTo);
+    const chars = picked.reduce((n, s) => n + (Number(s.chars) || String(s.text || '').length), 0);
+    const tail = picked.length ? `0–${picked.length - 1} 楼` : '没有可导出的幕';
+    const ro = isForeignId(state.corpusId) ? '只读 · ' : '';
+    $meta.text(`${ro}共 ${all.length} 幕 · 导出 ${picked.length} 幕（${tail}）· ${fmtChars(chars)}`);
     $btn.prop('disabled', picked.length === 0).text('导出当前幕到聊天记录');
 }
 
@@ -208,7 +242,7 @@ function injectDrawer() {
         renderPanelMeta();
     });
     $('#sf_open_manager').on('click', () => openManager());
-    $('#sf_export').on('click', () => runExport(''));
+    $('#sf_export').on('click', () => runExport(state.scope));
 }
 
 function loadSettings() {
@@ -221,6 +255,7 @@ function loadSettings() {
     state.customCss = String(s.customCss || '');
     state.exportFrom = String(s.exportFrom || '');
     state.exportTo = String(s.exportTo || '');
+    state.readerHeight = Number(s.readerHeight) || 0;
     state.rules = rulesLib.mergeWithBuiltin(s.chapRules);
     applyCustomCss(state.customCss);
     applyTheme(state.theme);
@@ -236,6 +271,7 @@ function persistSettings() {
     s.customCss = state.customCss;
     s.exportFrom = state.exportFrom;
     s.exportTo = state.exportTo;
+    s.readerHeight = state.readerHeight;
     s.chapRules = state.rules.map((r) => ({ id: r.id, name: r.name, rule: r.rule, enable: !!r.enable, source: r.source }));
     ctx.saveSettingsDebounced();
 }
@@ -319,6 +355,7 @@ function openManager() {
                 </div>
                 <div id="sf_detail" class="sf-detail"></div>
                 <aside id="sf_reader" class="sf-reader-pane">
+                    <div class="sf-reader-grip" id="sf_reader_grip" title="拖动调整正文高度"><span></span></div>
                     <div class="sf-reader-head">
                         <button type="button" id="sf_reader_toggle" class="sf-reader-toggle" title="收起 / 展开正文" aria-expanded="false">
                             <i class="fa-solid fa-chevron-up"></i>
@@ -414,10 +451,13 @@ function openManager() {
     $('#sf_reader_toggle').on('click', function () {
         if (state.sceneIndex < 0) return;
         state.readerOpen = !state.readerOpen;
+        if (!state.readerOpen) state.readerHeight = 0;
         renderReader();
     });
     $('#sf_prev').on('click', () => selectScene(state.sceneIndex - 1));
     $('#sf_next').on('click', () => selectScene(state.sceneIndex + 1));
+
+    bindReaderResize();
 
     // 手机上把「导出设置」折起来，省出正文的地方
     $('#sf_foot_toggle').on('click', function () {
@@ -449,25 +489,42 @@ function renderManager() {
     renderBookList();
     renderScopeSelect();
     renderDetail();
+    // 只读的书不给删，删也删不到（那是 LoreCodex 的库）
+    $('#sf_delete').prop('disabled', !state.corpusId || isForeignId(state.corpusId));
 }
 
 /** 左侧书库列表（手机上横着排成一条，点一下换书）。 */
 function renderBookList() {
     const $list = $('#sf_list');
     if (!$list.length) return;
-    $('#sf_list_count').text(state.corpora.length ? String(state.corpora.length) : '');
-    if (!state.corpora.length) {
+    const total = state.corpora.length + state.foreignCorpora.length;
+    $('#sf_list_count').text(total ? String(total) : '');
+    if (!total) {
         $list.html('<div class="sf-empty">还没有书库。点上面「导入新书库」把小说切成幕。</div>');
         return;
     }
-    $list.html(state.corpora.map((c) => {
+    const item = (c, id, isForeign) => {
         const st = c.indexData?.stats || {};
-        const active = c.id === state.corpusId ? ' active' : '';
-        return `<div class="sf-item${active}" data-id="${esc(c.id)}">
+        const active = id === state.corpusId ? ' active' : '';
+        // 已经复制到自己库里的，标一下，免得看到两个同名书不知道哪个是哪个
+        const copied = isForeign && state.corpora.some((own) => own.id === c.id);
+        const badge = isForeign
+            ? `<span class="sf-badge">只读</span>${copied ? '<span class="sf-badge sf-badge-ok">已复制</span>' : ''}`
+            : '';
+        return `<div class="sf-item${active}${isForeign ? ' is-foreign' : ''}" data-id="${esc(id)}">
             <div class="sf-item-name">${esc(c.config?.name || c.id)}</div>
-            <div class="sf-item-sub">${st.scenes ?? 0} 幕 · ${fmtChars(st.total_chars)}</div>
+            <div class="sf-item-sub">${badge}${st.scenes ?? 0} 幕 · ${fmtChars(st.total_chars)}</div>
         </div>`;
-    }).join(''));
+    };
+    let html = state.corpora.map((c) => item(c, c.id, false)).join('');
+    if (!state.corpora.length && state.foreignCorpora.length) {
+        html += '<div class="sf-list-sep">我的书库还是空的 · 导入一本，或点开只读本「转为我的书库」</div>';
+    }
+    if (state.foreignCorpora.length) {
+        html += '<div class="sf-list-sep">来自 LoreCodex · 只读</div>';
+        html += state.foreignCorpora.map((c) => item(c, foreignKey(c.id), true)).join('');
+    }
+    $list.html(html);
     $list.find('.sf-item').on('click', async function () {
         state.corpusId = String($(this).data('id'));
         state.sceneQuery = '';
@@ -496,9 +553,10 @@ function renderExportHint() {
         $('#sf_modal_export').prop('disabled', true);
         return;
     }
-    const n = filterByChapter(flattenScenes(state.pack, state.scope), state.exportFrom, state.exportTo).length;
-    $('#sf_foot_hint').text(n ? `将写入 ${n} 层：0–${n - 1} 楼` : '该范围内没有幕');
-    $('#sf_modal_export').prop('disabled', !n);
+    const picked = filterByChapter(flattenScenes(state.pack, state.scope), state.exportFrom, state.exportTo);
+    const chars = picked.reduce((n, s) => n + (Number(s.chars) || String(s.text || '').length), 0);
+    $('#sf_foot_hint').text(picked.length ? `将写入 ${picked.length} 层 · ${fmtChars(chars)}` : '该范围内没有幕');
+    $('#sf_modal_export').prop('disabled', !picked.length);
 }
 
 /** 右栏：结构摘要 + 幕列表（列表就是导出范围，序号＝聊天楼层）。 */
@@ -541,9 +599,17 @@ function renderDetail() {
            </div>`
         : '';
 
+    const readonlyHtml = isForeignId(state.corpusId)
+        ? `<div class="sf-readonly">
+               <div class="sf-readonly-text"><b>只读</b>这本书来自 LoreCodex 的书库。可以看、可以导出到聊天记录，但改不了也删不掉。</div>
+               <button type="button" id="sf_adopt" class="menu_button sf-btn-sm sf-btn-primary">${state.corpora.some((c) => c.id === rawId(state.corpusId)) ? '重新复制一份' : '转为我的书库'}</button>
+           </div>`
+        : '';
+
     $d.html(`
         <div class="sf-detail-head">
             <div class="sf-detail-name">${esc(cfgName)}</div>
+            ${readonlyHtml}
             <div class="sf-chips">${chips}</div>
             ${warnHtml}
             <details class="sf-fold">
@@ -564,6 +630,8 @@ function renderDetail() {
         </div>
         <div id="sf_scenes" class="sf-scenes"></div>
     `);
+
+    $('#sf_adopt').on('click', adoptCurrent);
 
     $('#sf_scene_q').on('input', function () {
         state.sceneQuery = String($(this).val() || '');
@@ -662,6 +730,9 @@ function renderReader() {
     const open = !!cur && state.readerOpen;
 
     $r.toggleClass('is-open', open).toggleClass('has-scene', !!cur);
+    // 手机端记住用户拖过的高度；桌面端是固定分栏，高度交给 flex
+    const mobile = window.matchMedia('(max-width: 760px)').matches;
+    $r[0].style.height = mobile && open && state.readerHeight ? `${state.readerHeight}px` : '';
     $('#sf_reader_no').text(cur ? `第 ${state.sceneIndex} 楼` : '正文预览');
     $('#sf_reader_name').text(cur ? cur.title : '还没选幕');
     $('#sf_reader_meta').text(cur
@@ -672,6 +743,48 @@ function renderReader() {
     $('#sf_next').prop('disabled', !cur || state.sceneIndex >= list.length - 1);
     $('#sf_reader_toggle').attr('aria-expanded', open ? 'true' : 'false')
         .find('i').attr('class', open ? 'fa-solid fa-chevron-down' : 'fa-solid fa-chevron-up');
+}
+
+/** 手机上的正文抽屉：按住顶部横条上下拖，改高度。桌面端是固定分栏，用不上。 */
+function bindReaderResize() {
+    const grip = document.getElementById('sf_reader_grip');
+    const pane = document.getElementById('sf_reader');
+    if (!grip || !pane) return;
+    let startY = 0;
+    let startH = 0;
+    let dragging = false;
+
+    const clamp = (h) => {
+        const max = Math.max(240, window.innerHeight - 150);
+        return Math.round(Math.max(140, Math.min(max, h)));
+    };
+
+    grip.addEventListener('pointerdown', (e) => {
+        if (!state.readerOpen) return;
+        dragging = true;
+        startY = e.clientY;
+        startH = pane.getBoundingClientRect().height;
+        pane.classList.add('is-resizing');
+        try { grip.setPointerCapture(e.pointerId); } catch (_) { /* 老内核 */ }
+        e.preventDefault();
+    });
+    grip.addEventListener('pointermove', (e) => {
+        if (!dragging) return;
+        const h = clamp(startH - (e.clientY - startY));
+        state.readerHeight = h;
+        pane.style.height = `${h}px`;
+    });
+    const stop = (e) => {
+        if (!dragging) return;
+        dragging = false;
+        pane.classList.remove('is-resizing');
+        try { grip.releasePointerCapture(e.pointerId); } catch (_) { /* 已经释放 */ }
+        persistSettings();
+    };
+    grip.addEventListener('pointerup', stop);
+    grip.addEventListener('pointercancel', stop);
+    // 拖的时候别让浏览器顺手把整页滚了
+    grip.addEventListener('touchmove', (e) => { if (dragging) e.preventDefault(); }, { passive: false });
 }
 
 // ── 导入 ────────────────────────────────────────────────────────────────────
@@ -1091,11 +1204,43 @@ async function confirmImport() {
     }
 }
 
+/** 把只读的 LoreCodex 书复制一份到自己库；复制完就和导入的书没区别。 */
+async function adoptCurrent() {
+    if (!isForeignId(state.corpusId)) return;
+    const srcId = rawId(state.corpusId);
+    const meta = currentCorpusMeta();
+    const name = meta?.config?.name || srcId;
+    const targetId = /^[a-z0-9][a-z0-9_-]{0,47}$/i.test(srcId) ? srcId : makeCorpusId(name);
+    const $btn = $('#sf_adopt');
+    $btn.prop('disabled', true).text('复制中…');
+    try {
+        const pack = await foreign.getCorpus(srcId);
+        if (!pack) throw new Error('这本在 LoreCodex 里已经读不到了，刷新一下再看看');
+        if (await store.hasCorpus(targetId) && !confirm(`我的书库里已经有「${name}」，用这份副本覆盖吗？`)) {
+            $btn.prop('disabled', false).text('转为我的书库');
+            return;
+        }
+        await store.saveCorpus({ ...pack, id: targetId, config: { ...(pack.config || {}), name } });
+        state.corpusId = targetId;
+        persistSettings();
+        await refreshCorpora();
+        renderManager();
+        toast('success', `已复制到我的书库：${name}`);
+    } catch (err) {
+        toast('error', String(err?.message || err));
+        $btn.prop('disabled', false).text('转为我的书库');
+    }
+}
+
 async function deleteCurrent() {
     if (!state.corpusId) return;
+    if (isForeignId(state.corpusId)) {
+        toast('warning', '这本书在 LoreCodex 的书库里，这边只读。要删请去 LoreCodex 删，或者先「转为我的书库」再删副本。');
+        return;
+    }
     const meta = currentCorpusMeta();
     const label = meta?.config?.name || state.corpusId;
-    if (!confirm(`删除书库「${label}」？\n\n这本书和 LoreCodex 共用同一份书库数据，删掉之后两边都看不到，且不可撤销。`)) return;
+    if (!confirm(`删除书库「${label}」？\n\n只删分幕工坊自己库里的这份，不影响 LoreCodex。删除后不可撤销。`)) return;
     await store.deleteCorpus(state.corpusId);
     state.corpusId = '';
     state.pack = null;
@@ -1117,7 +1262,12 @@ async function runExport(scope) {
         toast('warning', '请先选择书库。');
         return;
     }
-    const pack = state.pack || await store.getCorpus(state.corpusId);
+    const pack = state.pack
+        || (isForeignId(state.corpusId) ? await foreign.getCorpus(rawId(state.corpusId)) : await store.getCorpus(state.corpusId));
+    if (!pack) {
+        toast('warning', '书库读取失败，刷新页面再试。');
+        return;
+    }
     const scenes = filterByChapter(flattenScenes(pack, scope), state.exportFrom, state.exportTo).filter((s) => s.text);
     if (!scenes.length) {
         toast('warning', '这个范围内没有可导出的幕。');

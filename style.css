@@ -412,6 +412,67 @@ body.sf-modal-open {
     margin-top: 3px;
 }
 
+/* 只读的（来自 LoreCodex）：虚线框 + 角标，一眼能认出来不能改 */
+.sf-item.is-foreign {
+    background: transparent;
+    border: 1px dashed var(--sf-line);
+}
+
+.sf-item.is-foreign.active {
+    border-style: solid;
+    border-color: var(--sf-accent);
+    background: var(--sf-accent-soft);
+}
+
+.sf-badge {
+    display: inline-block;
+    margin-right: 5px;
+    padding: 0 5px;
+    border-radius: 4px;
+    border: 1px solid var(--sf-warn);
+    color: var(--sf-warn);
+    font-size: 0.92em;
+    line-height: 1.5;
+}
+
+.sf-badge-ok {
+    border-color: var(--sf-ok);
+    color: var(--sf-ok);
+}
+
+.sf-list-sep {
+    padding: 8px 4px 2px;
+    font-size: 0.72em;
+    letter-spacing: 0.04em;
+    opacity: 0.5;
+    line-height: 1.55;
+}
+
+/* 详情页顶部的只读说明条 */
+.sf-readonly {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 10px;
+    padding: 8px 10px;
+    border-radius: var(--sf-radius-sm);
+    border: 1px dashed var(--sf-warn);
+    background: var(--sf-surface-low);
+    font-size: 0.78em;
+    line-height: 1.55;
+}
+
+.sf-readonly-text {
+    flex: 1;
+    min-width: 0;
+}
+
+.sf-readonly-text b {
+    color: var(--sf-warn);
+    margin-right: 5px;
+}
+
 /* 中间栏：整列自己滚，里面不再套滚动区（手机上套两层滚动最难受） */
 .sf-detail {
     flex: 1;
@@ -687,6 +748,36 @@ body.sf-modal-open {
     gap: 8px;
     padding: 9px 12px;
     border-bottom: 1px solid var(--sf-line);
+}
+
+/* 手机上拖这条改正文高度；桌面端用不上 */
+.sf-reader-grip {
+    display: none;
+    flex: none;
+    height: 18px;
+    align-items: center;
+    justify-content: center;
+    cursor: ns-resize;
+    touch-action: none;
+    user-select: none;
+}
+
+.sf-reader-grip > span {
+    display: block;
+    width: 44px;
+    height: 4px;
+    border-radius: 2px;
+    background: currentColor;
+    opacity: 0.22;
+}
+
+.sf-reader-grip:active > span,
+.sf-reader-pane.is-resizing .sf-reader-grip > span {
+    opacity: 0.5;
+}
+
+.sf-reader-pane.is-resizing {
+    box-shadow: 0 -14px 34px rgba(0, 0, 0, 0.28);
 }
 
 .sf-reader-toggle {
@@ -1302,6 +1393,11 @@ body.sf-modal-open {
         margin-top: 2px;
     }
 
+    /* 横条里塞不下一段分组标题，只读角标已经说明白了 */
+    .sf-list-sep {
+        display: none;
+    }
+
     /* 中间：结构信息收紧，幕列表吃满剩余高度 */
     .sf-detail {
         flex: 1 1 auto;
@@ -1390,6 +1486,32 @@ body.sf-modal-open {
     .sf-reader-head {
         padding: 6px 10px;
         min-height: 46px;
+    }
+
+    .sf-reader-grip {
+        display: flex;
+        height: 22px;
+    }
+
+    /* 收起时不留那根横条 */
+    .sf-reader-pane:not(.is-open) .sf-reader-grip {
+        display: none;
+    }
+
+    .sf-readonly {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 8px;
+    }
+
+    .sf-readonly-text {
+        font-size: 0.95em;
+    }
+
+    #sf_adopt {
+        width: 100%;
+        min-height: 40px;
+        font-size: 0.88em;
     }
 
     .sf-reader-toggle {
