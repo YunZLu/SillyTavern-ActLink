@@ -210,6 +210,22 @@ style.css         面板样式
 
 ## 更新记录
 
+### v1.8.3
+- **修「停止键停不掉 LoreCodex」**。根因在酒馆和 LoreCodex 两边，跟并发无关：
+
+  - 酒馆的 `stopGeneration()` 只做三件事：`abortController.abort()`（掐 HTTP）、
+    `hideStopButton()`、发 `GENERATION_STOPPED`。**它从来不会告诉拦截器「别跑了」**
+  - 拦截器链是 `await globalThis[key](chat, contextSize, abort, type)`，
+    只有拦截器自己调 `abort(true)` 才会 `break`。而 LoreCodex 的签名是
+    `(chat, _contextSize, _abort, type)` —— `_abort` 是下划线参数，**根本没用**
+  - 所以按停止之后：LoreCodex 继续跑到天亮，跑完 `runGenerationInterceptors` 返回
+    `aborted = false`，**酒馆照样把消息发出去**
+
+  现在按停止时：立刻把酒馆给的 `abort(true)` 递进去（拦截器链 break、`Generate()` return、
+  消息不发），同时放下闸门让我们的壳立刻返回，不用陪着 LoreCodex 跑完。
+  实测：停止 → 拦截器返回 **18ms**（原来要等 3 秒）。
+  LoreCodex 内部那一趟检索仍然停不掉（它没暴露取消接口），但不会再拖住这一轮
+
 ### v1.8.2
 - **修「更新完还是等数据库召回完才翻书」**：v1.8.1 把起跑时机从 `generation_started`
   挪到了 `user_message_rendered`，那是错的。实测（真实发送）：
