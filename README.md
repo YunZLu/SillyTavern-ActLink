@@ -166,7 +166,14 @@ LoreCodex 同时失败多家时会**排队问**，不会互相顶掉；人走开
 | 龙血玄黄·数据库 | **它自己的通知气泡**（`showToastr_ACU`，不走 toastr） | 用它自己的开关：`features.set('silentModeEnabled', true)` |
 
 数据库那个开关就是它设置里的「静默模式」，打开后它的所有通知直接丢弃。
-SceneForge 面板里有个 **「静音数据库的气泡」** 勾选框，勾上等于替你打开它——改的是它的设置，不改它代码。
+SceneForge 面板里有个 **「接管数据库的通知气泡」** 勾选框，勾上等于替你打开它——改的是它的设置，不改它代码。
+
+这个勾是**策略**，不是镜像：默认勾上，数据库一出现就把它按住；它自己把这个开关关掉
+（换配置档、重装、换隔离码都会掉回默认的关）时，下一次加载会重新按住。
+不想要就取消勾选，之后完全不碰它。
+
+代价说清楚：静默模式是**全有或全无**，报错气泡也一起没了。数据库失败时浮层只标红点，
+具体原因要去它的面板里看（鼠标停在红点那一行有提示）。
 
 **别的 toast 照常弹**——酒馆自己的报错该看见还得看见。
 
@@ -294,7 +301,7 @@ lib/store.js      IndexedDB 读写（自己的库 sceneforge_store_v1）
 lib/foreign.js    只读读取 LoreCodex 的书库（lorecodex_browser_store_v2）
 lib/core_utils.js 通用小工具
 lib/llm_flags.js  LLM 相关标记
-lib/progress.js   数据库 / LoreCodex 的进度浮层、失败重试、并发开关
+lib/progress.js   数据库 / LoreCodex 的进度浮层、失败重试、弹窗接管
 style.css         面板样式
 ```
 
@@ -304,9 +311,22 @@ style.css         面板样式
 - 只导入 `.txt` / `.md` / `.epub`；世界书 `.json` 和 `.lorepack.json` 请在 LoreCodex 里导入（导完这里能看见）
 - 不做 LLM 摘要、不做角色绑定、不做检索注入——这些留在 LoreCodex
 - 数据库（龙血玄黄·数据库）的状态只能靠它公开的 API 推断：**没有「当前在跑哪一段」的接口**，所以阶段名来自性能 span，粒度粗；它内部失败但没留下 `success:false` 的 span 时，这边看不出来
+- 数据库的静默模式是**全有或全无**：接管气泡的同时，它的报错气泡也一起没了。失败只在浮层标红点，原因得去它面板看
 - 手机 / 竖屏下书库管理面板改为全屏铺满（`100dvh` + 安全区内边距），不再用桌面那种居中浮层
 
 ## 更新记录
+
+### v1.9.1
+- **静音开关改成「策略」并且默认打开**。之前那个勾只是显示数据库当前开没开，
+  等于用户得自己先点一次才有用；而且数据库的静默模式存在它自己的 profile 里，
+  换配置档 / 重装 / 换隔离码就掉回 `false`，弹窗又回来了
+- 现在勾上 = SceneForge 负责把它按住：数据库一出现就打开它的静默模式，被关掉会重新打开；
+  取消勾选 = 完全不碰。策略存在 `extension_settings.scene_forge.acuSilent`
+- **实测过效果**：调数据库自己的 `importTableAsJson('')` 触发一条 error 通知 ——
+  静默关时出现 1 个 `.acu-notice-bubble`，静默开时 0 个
+- 顺带确认了静默模式**确实落盘**：`extension_settings.__userscripts.shujuku_v120__userscript_settings_v1`
+  → `shujuku_v120_profile_v1____default____settings`（JSON 字符串）里 `silentModeEnabled: true`
+- 失败行补了提示：数据库失败时鼠标停上去会说明「气泡被静音了，详细原因去它面板看」
 
 ### v1.9.0
 - **「数据库」认错人了，已换成龙血玄黄·数据库（`third-party/shujuku`）**。

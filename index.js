@@ -248,11 +248,11 @@ function injectDrawer() {
             </div>
             <button type="button" id="sf_open_manager" class="menu_button sf-btn">打开书库管理面板</button>
             <button type="button" id="sf_export" class="menu_button sf-btn sf-btn-primary">导出到聊天记录</button>
-            <label class="sf-par" title="用数据库插件自己的「静默模式」，让它不再弹通知气泡">
+            <label class="sf-par" title="打开数据库插件自己的「静默模式」，它的通知气泡改由本浮层显示">
                 <input type="checkbox" id="sf_acu_silent" />
                 <span>
-                    <b>静音数据库的气泡</b>
-                    <i>数据库（龙血玄黄·数据库）在生成/填表时会自己弹通知气泡。勾上等于打开它设置里的「静默模式」，进度改到浮层里看。</i>
+                    <b>接管数据库的通知气泡</b>
+                    <i>勾上 = 打开数据库自己的「静默模式」：不再弹进度/报错气泡，状态看浮层。它被关掉（换配置档、重装）会重新按住；取消勾选就完全不管它。报错气泡也一起静音，失败只在浮层标红点。</i>
                 </span>
             </label>
             <div id="sf_pair_stat" class="sf-status"></div>
@@ -301,7 +301,7 @@ function injectDrawer() {
     $('#sf_open_manager').on('click', () => openManager());
     $('#sf_export').on('click', () => runExport(state.scope));
     progress.install();
-    $('#sf_acu_silent').prop('checked', progress.acuSilent()).on('change', function () {
+    $('#sf_acu_silent').prop('checked', progress.silentPolicy()).on('change', function () {
         const want = $(this).prop('checked');
         const ok = progress.setAcuSilent(want);
         if (!ok) { $(this).prop('checked', !want); }
@@ -328,10 +328,12 @@ function renderPairStat() {
     const miss = [];
     if (!has.db) miss.push('数据库（龙血玄黄·数据库）');
     if (!has.lore) miss.push('LoreCodex');
+    const policy = progress.silentPolicy();
     const silent = progress.acuSilent();
-    const base = silent
-        ? '数据库的通知气泡已静音（用的是它自己的「静默模式」）。'
-        : '数据库的进度/报错气泡会照常弹；勾上可以让它静音，改在浮层里看。';
+    let base;
+    if (!policy) base = '数据库的通知气泡照常弹（这个勾去掉了，气泡归它自己管）。';
+    else if (silent) base = '数据库的通知气泡已静音，进度和报错都看浮层。';
+    else base = '已勾上静音，等数据库加载完就生效。';
     $('#sf_pair_stat').text(miss.length ? `${base} 没找到：${miss.join('、')}` : base);
 }
 
