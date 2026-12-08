@@ -210,6 +210,13 @@ style.css         面板样式
 
 ## 更新记录
 
+### v1.8.6
+- **重生成 / 滑动 / 继续 不再白起跑**。这三种不会往 `chat` 里加新消息，数据库那边也不会
+  召回，根本没有可以重叠的东西。现在直接跳过提前起跑，老老实实等酒馆来调它
+  （原来会先盯 5 秒 `chat`，纯属浪费）
+- 实测四种类型：`normal` 提前起跑 1 次；`swipe` / `regenerate` / `continue` 都不起跑，
+  最终都只被调用 1 次
+
 ### v1.8.5
 - **修「并发时 LoreCodex 拿不到本轮这句话」**。`runLoreRetrieval` 读的是
   `getContext().chat`（`index.js:1094`），不是传进去的那个数组；而 `generation_started`
