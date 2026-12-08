@@ -231,23 +231,28 @@ else                         → 已经用过，什么都不做
 
 ## 8. 怎么验证
 
-`node test/parallel-harness.mjs ALL`，十三个场景：
+`node test/parallel-harness.mjs` 跑全部 20 条（带断言，退出码非 0 = 有失败）：
 
-| 场景 | 断言 |
-|---|---|
-| A 正常路径（LoreSense 关） | 1 次调用；query 正确；`chatLen` 只多 1 条；数据库格号对得上 |
-| B 向量召回 800ms | 总耗时 ≈ 800ms（不是 800+300） |
-| C 中途插一次 quiet | 1 次调用，注入不丢 |
-| D 剧情模式改写输入框（LoreSense 关） | query = **改写前**原话；`via = early` |
-| E 按停止 | `abort(true)` 被递进去 |
-| F 拦截器先到（检索慢） | 只调 1 次 |
-| G LoreSense 开着 | 走 `MESSAGE_SENT`；翻书与世界书两趟都拿到本轮这句话 |
-| H 重生成 | 不起跑 |
-| I 插到中间（`insertAt`） | 不起跑 |
-| J 提前跑失败 | 回退重跑，共 2 次 |
-| K 剧情模式（LoreSense 开） | query = 改写后 `finalMessage` |
-| L 剧情推进 2s（LoreSense 关） | 总耗时 ≈ 2s（不是 2s+0.3s），`headMs ≈ 2000` |
-| M 剧情推进 2s（LoreSense 开） | 总耗时 ≈ 2.3s，`headMs = 0`（已知代价） |
+| 组 | 用例 | 断言要点 |
+|---|---|---|
+| 正常 | N1 LLM / 交火抢跑 | 1 次调用；query = 本轮这句；抢跑时刻早于数据库跑完；总耗时被重叠掉 |
+| 正常 | N2 不弄脏 chat | `chat` 只多 1 条、无重复楼；数据库在 `AFTER_COMMANDS` 看到的长度 = 消息入 chat 前的长度；格号对得上 |
+| 正常 | N3 向量表格模式 | 召回在消息之后，总耗时 ≈ 数据库召回耗时 |
+| 正常 | N4 带宏消息 | 抢跑拼的 `mes` 与酒馆真正入楼的 `mes` 逐字段一致（`name` / `is_user` / `is_system` / `mes`） |
+| 正常 | N5 一轮调两次 | 只真跑 1 次 |
+| 分支 | B1 LoreSense 开 | 走 `MESSAGE_SENT`；翻书与世界书两趟都是本轮这句；`headMs = 0` |
+| 分支 | B2 / B3 剧情模式 | 关 LoreSense 用改写前原话；开 LoreSense 用改写后 `finalMessage` |
+| 分支 | B4 重生成 | 不起跑，酒馆正常调 1 次 |
+| 分支 | B5 `insertAt` | 检索仍用本轮这句，`chat` 不错位 |
+| 分支 | B6 空输入框 | 回落到 `MESSAGE_SENT`，`via = sent` |
+| 分支 | B7 中途 quiet | 主线只跑 1 次，注入不丢 |
+| 分支 | B8 拦截器被重赋值 | 下一轮自动补壳，仍只跑 1 次 |
+| 异常 | E1 / E2 提前跑抛错 | 异步、同步两种都回退重跑，最终注入正常 |
+| 异常 | E3 拦截器不存在 | 只 warn，不抛，不提前 |
+| 异常 | E4 按停止 | `abort(true)` 被递进去，不重复检索 |
+| 异常 | E5 chat 为空 | 不崩，不起跑 |
+| 异常 | E6 `getContext` 抛错 | 异常不外泄到 `emit` |
+| 异常 | E7 关开关 | 全局函数还原、监听解绑、不再提前 |
 
 真机验证：
 
