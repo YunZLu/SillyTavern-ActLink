@@ -70,8 +70,9 @@ const msgs = Array.isArray(ctx?.chat) && ctx.chat.length ? ctx.chat : (Array.isA
 | `runLoreSenseWorldbook`（世界书语义召回） | 两次 `await` 之后（`:1338`、`:1347-1348`） | **不在**，拿到上一句 |
 
 所以开关打开时，翻书那趟是对的，世界书那趟会慢一拍。
-这是本插件**改不掉**的（要改得动 LoreCodex 的读取时机，或者让临时消息活到它读完——
-那就会被 `saveChatConditional` 存进聊天记录）。见 §8。
+从 v1.8.7 起，**检测到 LoreSense 开着就整轮不提前**（`loreSenseOn()`），
+交给酒馆正常调用 —— 那时消息已经在 `chat` 里，两趟都对。面板会写一句为什么没提前。
+LoreSense 关着（默认）时，加速照常。见 §8.1。
 
 
 ---
@@ -253,17 +254,22 @@ else                         → 已经用过，什么都不做
 
 这两条是 v1.8.7 实测确认的，**不是本文件能修的**，写在这里免得下次又当成 bug 查。
 
-### 8.1 世界书语义召回会慢一拍（§1.4）
+### 8.1 世界书语义召回读得晚（§1.4）—— 现在用「不提前」规避
 
 `runLoreSenseWorldbook` 读 `ctx.chat` 的时候临时消息已经没了，它拿到的是上一句。
-只有两种解法，都要付代价：
+两条看似可行的修法都不可取：
 
 - 让临时消息活到它读完 → 中途 `sendMessageAsUser` 的 `saveChatConditional` 会把它写进聊天记录；
-- 不拼临时消息、等真消息进 chat 再起跑 → 起跑点被推到 `GENERATION_AFTER_COMMANDS` 之后
-  （数据库正是在那里召回），重叠直接归零。
+- 不拼临时消息、等真消息进 chat 再起跑 → 数据库的召回是在 `GENERATION_AFTER_COMMANDS`
+  里 `await` 的（`shujuku/.../init.ts:978 waitForVectorRecall`），它跑完酒馆才 push 消息，
+  等 push 再起跑 = 召回已经结束，重叠归零。
 
-所以现在选的是「翻书那趟提前、世界书那趟慢一拍」。不想要这个偏差，就把 LoreCodex 的
-LoreSense 关掉，或者把这个开关关掉。
+所以 v1.8.7 起：`st_tree_lore.loreSenseEnabled` 为真时，这一轮**不提前起跑**，
+让酒馆在消息入 chat 之后正常调它。代价是 LoreSense 用户没有加速，换来的是两趟检索都用对消息。
+默认（LoreSense 关）不受影响。
+
+> 真要两全，只能改 LoreCodex：把 `runLoreSenseWorldbook` 里 `const msgs = ...` 那一行
+> 提到两个 `await` 之前，跟 `runLoreRetrieval` 的写法对齐。一行的事，但不是本插件该做的。
 
 ### 8.2 按停止之后，下一轮可能整轮没检索（§4.14）
 

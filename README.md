@@ -228,6 +228,9 @@ style.css         面板样式
   直接用真 `chat` 起跑，不再 push 临时消息
 - **起跑点用 `makeFirst` 钉在最前**。酒馆是逐个 `await` 监听器的，排在数据库后面
   就等于没提前；实测同样的场景，提前量从 103ms 回到 912ms
+- **LoreSense 开着时不再提前起跑**。`runLoreSenseWorldbook` 是两次 `await` 之后才读
+  `ctx.chat`，那时临时消息已经撤了，提前跑会让它拿上一句检索。检测到
+  `st_tree_lore.loreSenseEnabled` 为真就跳过提前（面板会说明原因），默认关着不受影响
 - **假消息的 `mes` 现在会过 `substituteParams`**。酒馆真正入楼时会做这一步，原来没做，
   句子里带 `{{user}}` / `{{char}}` 时 LoreCodex 拿到的是没展开的原文。实测三条样本
   （纯文本 / 带宏 / 带标签）现在与真消息的 `mes`、检索 query、`recentChat` 完全一致

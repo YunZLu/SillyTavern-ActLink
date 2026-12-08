@@ -30,7 +30,7 @@ function makeEmitter() {
 }
 const emitter = makeEmitter();
 let textarea = '';
-const ctx = { chat, name1: 'User', name2: 'AI', chatId: 'chat-1', eventSource: emitter };
+const ctx = { chat, name1: 'User', name2: 'AI', chatId: 'chat-1', eventSource: emitter, extensionSettings: { st_tree_lore: { loreSenseEnabled: false } } };
 // 酒馆的 getContext() 里真的有 substituteParams（scripts/st-context.js:162）。
 // 这里按它最常用的四个宏做等价实现，用来验证「假消息的 mes 有没有过这一道」。
 ctx.substituteParams = (s) => String(s)
@@ -72,6 +72,7 @@ async function runLoreRetrieval(chatArg, tag) {
 }
 
 async function runLoreSense(chatArg) {
+    if (!window.SillyTavern.getContext()?.extensionSettings?.st_tree_lore?.loreSenseEnabled) return; // 真实代码 1329
     await sleep(5);  // loadActiveStWorldbookEntries
     await sleep(5);  // idbGetMeta
     const c = window.SillyTavern.getContext();
@@ -343,7 +344,32 @@ async function J() {
     out({ scenario: 'J 真实消息 vs 假消息', rows });
 }
 
-const scenarios = { A, B, B2, C, D, E, F, G, H, I, J };
+async function K() {
+    // LoreSense 开着：插件应该放弃提前起跑，交给酒馆正常调用
+    ctx.extensionSettings.st_tree_lore.loreSenseEnabled = true;
+    primePrevTurn();
+    textarea = '第二句';
+    setEnabled(true);
+    await emitter.emit('generation_started', 'normal', {}, false);
+    const preRunCalls = lc.calls;
+    await sleep(60);
+    chat.push(msg('第二句', true));
+    await emitter.emit('message_sent', chat.length - 1);
+    await sleep(100);
+    await window.loreCodexGenerateInterceptor(chat.slice(), 4096, () => {}, 'normal');
+    await sleep(50);
+    await emitter.emit('generation_ended', 0);
+    out({
+        scenario: 'K LoreSense 开着',
+        preRunCalls,
+        totalCalls: lc.calls,
+        retrieval: lc.log.find((x) => x.fn === 'retrieval' && x.phase === 'query')?.query,
+        loreSense: lc.log.find((x) => x.fn === 'loresense')?.query,
+        skipped: state.last?.skipped,
+    });
+}
+
+const scenarios = { A, B, B2, C, D, E, F, G, H, I, J, K };
 const which = (process.argv[2] || 'A').toUpperCase();
 await scenarios[which]();
 
@@ -353,6 +379,7 @@ async function G() {
 
     async function once(enabled) {
         reset();
+        ctx.extensionSettings.st_tree_lore.loreSenseEnabled = true;
         primePrevTurn();
         textarea = '第二句';
         if (enabled) setEnabled(true);
@@ -378,7 +405,7 @@ async function G() {
 
     const off = await once(false);
     const on = await once(true);
-    out({ scenario: 'G 开关关/开 对照（消息先入 chat）', off, on });
+    out({ scenario: 'G 开关关/开 对照（LoreSense 开着，消息先入 chat）', off, on });
 }
 
 async function B2() {

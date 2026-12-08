@@ -297,6 +297,10 @@ function injectDrawer() {
     ctxOf().eventSource?.on('generation_ended', () => {
         const last = parallel.state.last;
         if (!state.parallelLore || !last) return;
+        if (last.skipped === 'loresense') {
+            $('#sf_par_stat').text('世界书召回（LoreSense）开着，本轮不提前：它读消息比临时消息活得晚，提前会拿上一句检索。');
+            return;
+        }
         $('#sf_par_stat').text(`上一轮 LoreCodex 提前 ${(last.headMs / 1000).toFixed(2)}s 开跑（酒馆调它的时候它已经跑了这么久）`);
     });
 }
