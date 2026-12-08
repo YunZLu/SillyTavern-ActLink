@@ -252,7 +252,7 @@ function injectDrawer() {
                 <input type="checkbox" id="sf_acu_silent" />
                 <span>
                     <b>接管数据库的通知气泡</b>
-                    <i>勾上 = 打开数据库自己的「静默模式」：不再弹进度/报错气泡，状态看浮层。它被关掉（换配置档、重装）会重新按住；取消勾选就完全不管它。报错气泡也一起静音，失败只在浮层标红点。</i>
+                    <i>勾上 = 生成前打开数据库自己的「静默模式」，让它的召回气泡给浮层让位；两家收工后自动关掉，填表的气泡照常弹。它被关掉（换配置档、重装）会重新按住；取消勾选就完全不管它。</i>
                 </span>
             </label>
             <div id="sf_pair_stat" class="sf-status"></div>
@@ -329,11 +329,11 @@ function renderPairStat() {
     if (!has.db) miss.push('数据库（龙血玄黄·数据库）');
     if (!has.lore) miss.push('LoreCodex');
     const policy = progress.silentPolicy();
-    const silent = progress.acuSilent();
-    let base;
-    if (!policy) base = '数据库的通知气泡照常弹（这个勾去掉了，气泡归它自己管）。';
-    else if (silent) base = '数据库的通知气泡已静音，进度和报错都看浮层。';
-    else base = '已勾上静音，等数据库加载完就生效。';
+    // 别拿 acuSilent() 判断：那个开关是每轮动态开关的（生成前开、收工后关），
+    // 收工后它一定是关的，用它做显示会一直在两种文案之间跳。
+    const base = policy
+        ? '数据库的通知气泡由浮层接管：生成前静音，两家收工后还给它（填表照常弹）。'
+        : '数据库的通知气泡照常弹（这个勾去掉了，气泡归它自己管）。';
     $('#sf_pair_stat').text(miss.length ? `${base} 没找到：${miss.join('、')}` : base);
 }
 
