@@ -64,7 +64,6 @@ const state = {
     importName: '',
     importFileLabel: '',
     /** 数据库召回 ∥ LoreCodex 并发 */
-    parallelLore: false,
 };
 
 const TITLE_MODES = [
@@ -249,14 +248,14 @@ function injectDrawer() {
             </div>
             <button type="button" id="sf_open_manager" class="menu_button sf-btn">打开书库管理面板</button>
             <button type="button" id="sf_export" class="menu_button sf-btn sf-btn-primary">导出到聊天记录</button>
-            <label class="sf-par" title="向量召回还在跑的时候就让 LoreCodex 开始检索">
-                <input type="checkbox" id="sf_par" />
+            <label class="sf-par" title="用数据库插件自己的「静默模式」，让它不再弹通知气泡">
+                <input type="checkbox" id="sf_acu_silent" />
                 <span>
-                    <b>数据库 ∥ LoreCodex 并发</b>
-                    <i>向量召回还在跑的时候就让 LoreCodex 开始检索，两段重叠。两家各写各的提示词槽位，不碰同一个消息数组，谁先算完都不影响。</i>
+                    <b>静音数据库的气泡</b>
+                    <i>数据库（龙血玄黄·数据库）在生成/填表时会自己弹通知气泡。勾上等于打开它设置里的「静默模式」，进度改到浮层里看。</i>
                 </span>
             </label>
-            <div id="sf_par_stat" class="sf-status"></div>
+            <div id="sf_pair_stat" class="sf-status"></div>
             <div class="sf-themerow">
                 <span class="sf-themelabel">皮肤</span>
                 <div class="sf-themes">
@@ -302,43 +301,38 @@ function injectDrawer() {
     $('#sf_open_manager').on('click', () => openManager());
     $('#sf_export').on('click', () => runExport(state.scope));
     progress.install();
-    progress.setParallel(state.parallelLore);
-    $('#sf_par').prop('checked', state.parallelLore).on('change', function () {
-        state.parallelLore = $(this).prop('checked');
-        persistSettings();
-        progress.setParallel(state.parallelLore);
-        renderParStat();
+    $('#sf_acu_silent').prop('checked', progress.acuSilent()).on('change', function () {
+        const want = $(this).prop('checked');
+        const ok = progress.setAcuSilent(want);
+        if (!ok) { $(this).prop('checked', !want); }
+        renderPairStat();
     });
-    renderParStat();
-    // 两家的拦截器可能比我们加载得晚，先盯一会儿把状态行补对
+    renderPairStat();
+    // 两家可能比我们加载得晚，先盯一会儿把状态行补对
     let parTick = 0;
     const parTimer = setInterval(() => {
         parTick += 1;
-        renderParStat();
+        renderPairStat();
         const has = progress.available();
         if ((has.db && has.lore) || parTick > 30) clearInterval(parTimer);
     }, 500);
-    ctxOf().eventSource?.on('generation_started', () => setTimeout(renderParStat, 0));
-    // 跑完一轮把「提前了多少」写出来，否则用户看不出这个开关到底有没有生效
-    ctxOf().eventSource?.on('generation_ended', () => {
-        if (!state.parallelLore || !progress.state.headMs) return;
-        $('#sf_par_stat').text(`上一轮 LoreCodex 提前 ${(progress.state.headMs / 1000).toFixed(2)}s 开跑（酒馆调它的时候它已经跑了这么久）`);
-    });
+    ctxOf().eventSource?.on('generation_started', () => setTimeout(renderPairStat, 0));
 }
 
 /**
- * 进度浮层是常驻的（两家都在就显示），这个开关只管「LoreCodex 要不要提前起跑」。
- * 找不到拦截器就在状态行点名，不影响生成。
+ * 进度浮层是常驻的，这一行只报告「两家在不在」+ 静默开关的状态。
+ * 找不到就在状态行点名，不影响生成。
  */
-function renderParStat() {
+function renderPairStat() {
     const has = progress.available();
     const miss = [];
-    if (!has.db) miss.push('数据库（Vector Storage）');
+    if (!has.db) miss.push('数据库（龙血玄黄·数据库）');
     if (!has.lore) miss.push('LoreCodex');
-    const base = state.parallelLore
-        ? '已开：LoreCodex 从「生成开始」就起跑，不等向量召回跑完。'
-        : '浮层照样显示两家进度；勾上可以让 LoreCodex 提前起跑。';
-    $('#sf_par_stat').text(miss.length ? `${base} 没找到：${miss.join('、')}` : base);
+    const silent = progress.acuSilent();
+    const base = silent
+        ? '数据库的通知气泡已静音（用的是它自己的「静默模式」）。'
+        : '数据库的进度/报错气泡会照常弹；勾上可以让它静音，改在浮层里看。';
+    $('#sf_pair_stat').text(miss.length ? `${base} 没找到：${miss.join('、')}` : base);
 }
 
 function loadSettings() {
@@ -353,7 +347,6 @@ function loadSettings() {
     state.exportTo = String(s.exportTo || '');
     state.readerHeight = Number(s.readerHeight) || 0;
     state.exportChat = s.exportChat && typeof s.exportChat === 'object' ? s.exportChat : null;
-    state.parallelLore = !!s.parallelLore;
     state.rules = rulesLib.mergeWithBuiltin(s.chapRules);
     applyCustomCss(state.customCss);
     applyTheme(state.theme);
@@ -371,7 +364,6 @@ function persistSettings() {
     s.exportTo = state.exportTo;
     s.readerHeight = state.readerHeight;
     s.exportChat = state.exportChat || null;
-    s.parallelLore = !!state.parallelLore;
     s.chapRules = state.rules.map((r) => ({ id: r.id, name: r.name, rule: r.rule, enable: !!r.enable, source: r.source }));
     ctx.saveSettingsDebounced();
 }
