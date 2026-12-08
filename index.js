@@ -36,6 +36,7 @@ const state = {
     readerHeight: 0,
     foldOpen: false,
     exportSet: [],
+    floorMap: null,
     exportChat: null,
     exportChatOk: false,
     titleMode: 'none',
@@ -500,7 +501,8 @@ function openManager() {
     $('#sf_prev').on('click', () => selectScene(state.sceneIndex - 1));
     $('#sf_next').on('click', () => selectScene(state.sceneIndex + 1));
     $('#sf_reader_branch').on('click', () => {
-        if (state.sceneIndex >= 0) createBranchAt(state.sceneIndex);
+        const cur = state.exportSet[state.sceneIndex];
+        if (cur) createBranchAt(floorOfScene(cur, state.sceneIndex));
     });
 
     bindReaderResize();
@@ -599,6 +601,27 @@ function renderExportHint() {
     $('#sf_modal_export').prop('disabled', !picked.length);
 }
 
+/**
+ * 全书楼层表：幕 → 它在「整本导出」里占第几层。
+ * 分卷 / 章节范围只决定「显示哪些」，不改变楼层号——楼层号永远按整本书数。
+ */
+function buildFloorMap(pack) {
+    const map = new Map();
+    let floor = 0;
+    for (const s of flattenScenes(pack)) {
+        if (!s.text) continue; // 没正文的幕不会被导出，不占楼层
+        if (s.nodeId != null && !map.has(s.nodeId)) map.set(s.nodeId, floor);
+        floor += 1;
+    }
+    return map;
+}
+
+/** 这一幕在整本导出里的楼层号；查不到才退回列表下标。 */
+function floorOfScene(scene, fallback = 0) {
+    const f = scene && state.floorMap ? state.floorMap.get(scene.nodeId) : undefined;
+    return Number.isInteger(f) ? f : fallback;
+}
+
 /** 右栏：结构摘要 + 幕列表（列表就是导出范围，序号＝聊天楼层）。 */
 function renderDetail() {
     const $d = $('#sf_detail');
@@ -612,6 +635,8 @@ function renderDetail() {
     }
     const report = importer.inspectCorpusStructure(state.pack);
     const all = flattenScenes(state.pack);
+    // 楼层表按整本书算，跟当前分卷/章节范围无关
+    state.floorMap = buildFloorMap(state.pack);
     const list = filterByChapter(flattenScenes(state.pack, state.scope), state.exportFrom, state.exportTo);
     state.exportSet = list;
     if (state.sceneIndex >= list.length) resetSelection();
@@ -726,9 +751,11 @@ function renderScenes() {
     let lastSeries = '';
 
     list.forEach((s, i) => {
+        // 显示的和建分支用的都是「整本里的楼层号」，不是筛选后的下标
+        const floor = floorOfScene(s, i);
         if (q) {
             const hit = numeric
-                ? String(i) === q || String(i).startsWith(q)
+                ? String(floor) === q || String(floor).startsWith(q)
                 : String(s.title || '').toLowerCase().includes(qLower) || String(s.series || '').toLowerCase().includes(qLower);
             if (!hit) return;
         }
@@ -738,11 +765,11 @@ function renderScenes() {
         }
         shown += 1;
         const active = i === state.sceneIndex ? ' active' : '';
-        const branch = state.exportChatOk
-            ? `<button type="button" class="sf-scene-branch" data-i="${i}" title="在第 ${i} 楼新建分支"><i class="fa-solid fa-code-branch"></i></button>`
+        const branch = state.exportChatOk && s.text
+            ? `<button type="button" class="sf-scene-branch" data-floor="${floor}" title="在第 ${floor} 楼新建分支"><i class="fa-solid fa-code-branch"></i></button>`
             : '';
         parts.push(`<div class="sf-scene${active}" data-i="${i}" role="button" tabindex="0">
-            <span class="sf-scene-no">${i}</span>
+            <span class="sf-scene-no">${floor}</span>
             <span class="sf-scene-title">${esc(s.title)}</span>
             ${branch}
             <span class="sf-scene-meta">${fmtChars(s.chars)}</span>
@@ -762,7 +789,7 @@ function renderScenes() {
     });
     $box.find('.sf-scene-branch').on('click', function (e) {
         e.stopPropagation();
-        createBranchAt(Number($(this).data('i')));
+        createBranchAt(Number($(this).data('floor')));
     });
 }
 
@@ -802,7 +829,8 @@ function renderReader() {
     // 手机端记住用户拖过的高度；桌面端是固定分栏，高度交给 flex
     const mobile = window.matchMedia('(max-width: 760px)').matches;
     $r[0].style.height = mobile && open && state.readerHeight ? `${state.readerHeight}px` : '';
-    $('#sf_reader_no').text(cur ? `第 ${state.sceneIndex} 楼` : '正文预览');
+    const curFloor = floorOfScene(cur, state.sceneIndex);
+    $('#sf_reader_no').text(cur ? `第 ${curFloor} 楼` : '正文预览');
     $('#sf_reader_name').text(cur ? cur.title : '还没选幕');
     $('#sf_reader_meta').text(cur
         ? [cur.series, fmtChars(cur.chars), `${state.sceneIndex} / ${list.length - 1}`].filter(Boolean).join(' · ')
@@ -811,8 +839,8 @@ function renderReader() {
     $('#sf_prev').prop('disabled', !cur || state.sceneIndex <= 0);
     $('#sf_next').prop('disabled', !cur || state.sceneIndex >= list.length - 1);
     $('#sf_reader_branch')
-        .toggleClass('sf-hidden', !(state.exportChatOk && !!cur))
-        .attr('title', cur ? `在第 ${state.sceneIndex} 楼新建分支` : '新建分支');
+        .toggleClass('sf-hidden', !(state.exportChatOk && !!cur && cur.text))
+        .attr('title', cur ? `在第 ${curFloor} 楼新建分支` : '新建分支');
     $('#sf_reader_toggle').attr('aria-expanded', open ? 'true' : 'false')
         .find('i').attr('class', open ? 'fa-solid fa-chevron-down' : 'fa-solid fa-chevron-up');
 }
