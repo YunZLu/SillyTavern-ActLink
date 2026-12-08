@@ -217,6 +217,24 @@ style.css         面板样式
 
 ## 更新记录
 
+### v1.9.1
+- **修 v1.9.0 的回归：剧情推进那一段不再错开**。数据库有两种慢活，位置不一样：
+  - **剧情推进**（plot，LLM 规划）在 `GENERATION_AFTER_COMMANDS` 里被 `await`（`init.ts:1204`），
+    **比消息入 chat 还早**；
+  - **向量召回**才在 `USER_MESSAGE_RENDERED` 的等待门里（`init.ts:1027-1039`）。
+  v1.9.0 只在 `MESSAGE_SENT` 起跑，等于完全错过了剧情推进那一段。
+- 现在按 LoreSense 开关分两条路：
+  - **LoreSense 关（默认）** → `GENERATION_STARTED` 抢跑：用输入框里的原话拼一条临时消息，
+    同步 `push` / 同步 `splice`。剧情推进和向量召回都能重叠。
+  - **LoreSense 开** → 等 `MESSAGE_SENT`：两趟读到的都是真消息，但剧情推进那一段重叠不到
+    （它第二趟读 `ctx.chat` 太晚，临时消息活不到那时候）。
+- 面板会区分显示「消息入 chat **之前/之后**提前 X.XXs」，LoreSense 让路时也会说明原因
+- 测试台加三个场景：K（剧情模式 + LoreSense 开 → query 是改写后的 `finalMessage`）、
+  L / M（剧情推进 2 秒的对照）。实测：LoreSense 关总耗时 2.0s（完全重叠），
+  开 2.3s（让路，多出检索那 300ms）
+- 顺带明确一个取舍：剧情模式下，抢跑那条路的检索 query 是**注入前**的原话，
+  等消息那条路是**注入后**的 `finalMessage`。前者检索更干净，后者与真正发出去的一致
+
 ### v1.9.0
 - **换机制：不再自己拼假消息，等酒馆把真消息放进 `chat` 再起跑**
 - 起跑点从 `GENERATION_STARTED` 挪到 `MESSAGE_SENT`（`script.js:5858`）。顺序是死的：

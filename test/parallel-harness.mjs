@@ -99,8 +99,10 @@ window.loreCodexGenerateInterceptor = async function (chatArg, _cs, _abort, type
 };
 
 // ---------- 假数据库 ----------
-const db = { messageIndex: -1, rendered: [], recallMs: 0 };
+const db = { messageIndex: -1, rendered: [], recallMs: 0, plotMs: 0 };
 emitter.on('generation_after_commands', async () => {
+    // 剧情推进：LLM 规划在 AFTER_COMMANDS 里被 await（init.ts:1204），比消息入 chat 还早
+    if (db.plotMs) await sleep(db.plotMs);
     // 真实代码：输入框有字 → 记 chat.length 当「下一格」，挂 pending 就返回（init.ts:1155）
     db.messageIndex = chat.length;
 });
@@ -121,13 +123,14 @@ const out = (o) => { console.log(JSON.stringify(o, null, 2)); };
 const reset = () => {
     chat.length = 0; textarea = '';
     lc.calls = 0; lc.log.length = 0; lc.injected = ''; lc.sense = ''; lc.aborts = 0; lc.running = false; lc.failOnce = false;
-    db.messageIndex = -1; db.rendered.length = 0; db.recallMs = 0;
+    db.messageIndex = -1; db.rendered.length = 0; db.recallMs = 0; db.plotMs = 0;
 };
 
 /** 一次真实发送：完全按 script.js:4231 的顺序走 */
-async function sendTurn({ type = 'normal', text = '', dbRecallMs = 0, rewriteInput = null, insertAt = null, abortSink = null } = {}) {
+async function sendTurn({ type = 'normal', text = '', dbRecallMs = 0, plotMs = 0, rewriteInput = null, insertAt = null, abortSink = null } = {}) {
     const t0 = Date.now();
     db.recallMs = dbRecallMs;
+    db.plotMs = plotMs;
     textarea = text;                       // 用户刚打完字
     await emitter.emit('generation_started', type, {}, false);
     // 数据库在 AFTER_COMMANDS 里可能改写输入框（剧情模式：把用户消息取回来注入再发送）
@@ -155,13 +158,14 @@ async function A() {
     const total = await sendTurn({ text: '第二句' });
     const q = lc.log.find((x) => x.fn === 'retrieval' && x.phase === 'query');
     out({
-        scenario: 'A 正常路径（MESSAGE_SENT 起跑）',
+        scenario: 'A 正常路径（LoreSense 关 → 抢跑）',
         totalMs: total,
         interceptorCalls: lc.calls,
         query: q?.query, queryIdx: q?.idx, chatLenAtQuery: q?.chatLen,
         sense: lc.sense,
         injected: lc.injected,
         headMs: state.last?.headMs,
+        via: state.last?.via,
         dbIndex: db.messageIndex, dbRendered: db.rendered,
         chatLen: chat.length, lastMes: chat[chat.length - 1]?.mes,
     });
@@ -201,15 +205,16 @@ async function C() {
 }
 
 async function D() {
-    // 剧情模式：数据库在 AFTER_COMMANDS 里把输入框内容换成 finalMessage
+    // 剧情模式 + LoreSense 关（默认）：抢跑用的是输入框里的原话
     reset(); primePrevTurn(); setEnabled(true);
     await sendTurn({ text: '我原本打的话', rewriteInput: '数据库注入后的最终指令' });
     out({
-        scenario: 'D 数据库改写输入框（剧情模式）',
+        scenario: 'D 剧情模式改写输入框（LoreSense 关 → 抢跑用原话）',
         interceptorCalls: lc.calls,
         query: lc.log.find((x) => x.fn === 'retrieval' && x.phase === 'query')?.query,
-        sense: lc.sense,
+        chatLenAtQuery: lc.log.find((x) => x.fn === 'retrieval' && x.phase === 'query')?.chatLen,
         lastMes: chat[chat.length - 1]?.mes,
+        via: state.last?.via,
     });
 }
 
@@ -301,7 +306,54 @@ async function J() {
     });
 }
 
-const scenarios = { A, B, C, D, E, F, G, H, I, J };
+async function K() {
+    // 剧情模式 + LoreSense 开：让路，等真消息进 chat 再跑，query 是改写后的 finalMessage
+    reset(); primePrevTurn(); setEnabled(true);
+    ctx.extensionSettings.st_tree_lore.loreSenseEnabled = true;
+    await sendTurn({ text: '我原本打的话', rewriteInput: '数据库注入后的最终指令' });
+    out({
+        scenario: 'K 剧情模式改写输入框（LoreSense 开 → 等真消息）',
+        interceptorCalls: lc.calls,
+        query: lc.log.find((x) => x.fn === 'retrieval' && x.phase === 'query')?.query,
+        sense: lc.sense,
+        lastMes: chat[chat.length - 1]?.mes,
+        via: state.last?.via,
+    });
+    ctx.extensionSettings.st_tree_lore.loreSenseEnabled = false;
+}
+
+async function L() {
+    // 剧情推进要跑 2 秒。LoreSense 关 → 抢跑在它前面，重叠掉这 2 秒
+    reset(); primePrevTurn(); setEnabled(true);
+    const total = await sendTurn({ text: '第二句', plotMs: 2000 });
+    out({
+        scenario: 'L 剧情推进 2s（LoreSense 关 → 抢跑重叠）',
+        totalMs: total,
+        interceptorCalls: lc.calls,
+        query: lc.log.find((x) => x.fn === 'retrieval' && x.phase === 'query')?.query,
+        headMs: state.last?.headMs,
+        via: state.last?.via,
+    });
+}
+
+async function M() {
+    // 同样的 2 秒，LoreSense 开着 → 让路，等真消息，重叠归零（这是已知代价）
+    reset(); primePrevTurn(); setEnabled(true);
+    ctx.extensionSettings.st_tree_lore.loreSenseEnabled = true;
+    const total = await sendTurn({ text: '第二句', plotMs: 2000 });
+    out({
+        scenario: 'M 剧情推进 2s（LoreSense 开 → 让路，不重叠）',
+        totalMs: total,
+        interceptorCalls: lc.calls,
+        query: lc.log.find((x) => x.fn === 'retrieval' && x.phase === 'query')?.query,
+        sense: lc.sense,
+        headMs: state.last?.headMs,
+        via: state.last?.via,
+    });
+    ctx.extensionSettings.st_tree_lore.loreSenseEnabled = false;
+}
+
+const scenarios = { A, B, C, D, E, F, G, H, I, J, K, L, M };
 const which = (process.argv[2] || 'A').toUpperCase();
 if (which === 'ALL') {
     for (const k of Object.keys(scenarios)) { await scenarios[k](); }
