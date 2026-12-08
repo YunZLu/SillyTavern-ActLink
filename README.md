@@ -217,6 +217,30 @@ style.css         面板样式
 
 ## 更新记录
 
+### v1.9.0
+- **换机制：不再自己拼假消息，等酒馆把真消息放进 `chat` 再起跑**
+- 起跑点从 `GENERATION_STARTED` 挪到 `MESSAGE_SENT`（`script.js:5858`）。顺序是死的：
+  `push → saveChat → MESSAGE_SENT → 渲染 → USER_MESSAGE_RENDERED → 拦截器`
+- 为什么这样还能提前：数据库的向量召回**不在** `GENERATION_AFTER_COMMANDS` 里等，
+  那一步只挂待办就 return（`shujuku init.ts:1155`）；真正 `await` 它在
+  `USER_MESSAGE_RENDERED` 的等待门里（`init.ts:1027-1039`），比 `MESSAGE_SENT` 还晚一步
+- **好处一：世界书那趟也对了**。`runLoreSenseWorldbook` 是两次 `await` 之后才读 `ctx.chat`
+  （`index.js:1358`），以前那时临时消息早撤了，只能拿上一句。现在读的是真消息，
+  所以 v1.8.7 那个「LoreSense 开着就整轮不提前」的跳过**删掉了** —— LoreSense 用户也能加速
+- **好处二：数据库完全不受影响**。我们不再碰 `chat`、也不再读输入框，它记的格号、
+  它等的 `USER_MESSAGE_RENDERED(messageId)`、它自己那次 `save` 全都和原生一模一样
+- **好处三：剧情模式下检索输入对了**。数据库会在 `AFTER_COMMANDS` 里把输入框内容改写成
+  `finalMessage`（`init.ts:1231`），旧版读输入框拿到的是**改写前**的原话，和真正发出去的不一致；
+  现在读的是真消息，天然一致
+- 删掉的东西：假消息 `push`/`splice`、`baseLen`、10ms 盯 `chat` 的 watch、1b 去重分支、
+  `substituteParams` 补丁 —— 代码反而短了
+- 保底不变：重生成 / 滑动 / 继续不发 `MESSAGE_SENT`，完全不起跑，交回酒馆正常调用；
+  提前跑失败会自动回退重跑一次；按停止仍然 `abort(true)` 立刻收手
+- 测试台重写成 10 个场景（A–J），新增「数据库格号对得上」「与召回重叠时长」
+  「剧情模式改写输入框」「插到中间不起跑」四项断言，`node test/parallel-harness.mjs ALL`
+- 文档 `docs/parallel.md` 重写：更正旧版「`MESSAGE_SENT` 比拦截器晚 6ms」的实测错误
+  （对着源码核过，那条一定早于拦截器）
+
 ### v1.8.7（测试分支 fix/parallel-race）
 - **修「中途一次 quiet 生成会把本轮搞丢」**。`onStarted` 原来一进来就清 `run`，
   然后才判断 `quiet` —— 别的插件在召回窗口里做一次摘要，主线这一轮就会重复起跑，
