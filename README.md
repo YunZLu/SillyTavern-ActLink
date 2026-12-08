@@ -210,7 +210,7 @@ style.css         面板样式
 
 ## 更新记录
 
-### v1.8.4
+### v1.8.5
 - **修「并发时 LoreCodex 拿不到本轮这句话」**。`runLoreRetrieval` 读的是
   `getContext().chat`（`index.js:1094`），不是传进去的那个数组；而 `generation_started`
   那一刻这句话**还没进 chat**（实测 `chat.length = 0`，输入框里倒还留着字），
