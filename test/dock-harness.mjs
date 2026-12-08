@@ -1,0 +1,478 @@
+/**
+ * 浮板的测试台。
+ *
+ * 分两段：
+ *   A. lib/dock-state.js —— 纯状态机，用假时钟把时序一条条跑一遍（不碰 DOM）
+ *   B. lib/parallel.js  —— 壳里的重试循环，用假酒馆 + 假 LoreCodex 验证
+ *                          「停下来等用户 → 重试 → 结果赶在提示词被读走之前写回」
+ *
+ * 用法：
+ *   node test/dock-harness.mjs          跑全部
+ *   node test/dock-harness.mjs A        只跑状态机
+ *   node test/dock-harness.mjs A3       只跑一条
+ * 退出码 0 = 全过，1 = 有失败。
+ */
+
+import { readFile } from 'node:fs/promises';
+
+const muted = [];
+console.warn = (...a) => { muted.push(a.map(String).join(' ').slice(0, 200)); };
+console.error = (...a) => { muted.push(a.map(String).join(' ').slice(0, 200)); };
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const load = async (rel) => {
+    const src = await readFile(new URL(rel, import.meta.url), 'utf8');
+    return import('data:text/javascript;base64,' + Buffer.from(src, 'utf8').toString('base64'));
+};
+
+const results = [];
+class Fail extends Error {}
+function ok(cond, message) { if (!cond) throw new Fail(message); }
+function eq(actual, expected, what) {
+    if (actual !== expected) throw new Fail(`${what}：期望 ${JSON.stringify(expected)}，实际 ${JSON.stringify(actual)}`);
+}
+function test(group, name, fn) { results.push({ group, name, fn }); }
+
+// =====================================================================
+// A. 状态机：亮灭时机、按钮语义、倒计时
+// =====================================================================
+
+const { createDock } = await load('../lib/dock-state.js');
+
+/** 假时钟：t 毫秒，手动推进 */
+function makeClock() {
+    const c = { t: 1_000_000 };
+    c.now = () => c.t;
+    c.advance = (ms) => { c.t += ms; };
+    return c;
+}
+
+/** 走一次「两项都跑起来」的常规开局 */
+function openBoth(d, clock) {
+    d.begin('normal', { retryable: { db: false, lore: true } });
+    d.run('db', '剧情规划');
+    d.run('lore', '翻书中');
+    return d;
+}
+
+test('A 状态机', 'A1 quiet 生成不亮浮板', async () => {
+    const d = createDock();
+    eq(d.begin('quiet'), false, 'quiet 应被拒绝');
+    eq(d.state.open, false, '浮板是否打开');
+    eq(d.begin('normal'), true, 'normal 应该打开');
+});
+
+test('A 状态机', 'A2 两项都成功 → 放行，3 秒后收起', async () => {
+    const clock = makeClock();
+    const d = createDock({ now: clock.now, closeDelay: 3000 });
+    openBoth(d, clock);
+    clock.advance(800);
+    d.done('db', { ok: true });
+    d.done('lore', { ok: true });
+    eq(d.settle(), 'closing', '两项成功后应该放行');
+    eq(d.state.phase, 'closing', '阶段');
+    eq(await d.decide(), 'continue', '没有失败，不该停下来');
+    clock.advance(2900);
+    eq(d.tick(), '', '3 秒还没到，不该关');
+    clock.advance(200);
+    eq(d.tick(), 'close', '3 秒后应该收起');
+    eq(d.state.open, false, '收起后 open');
+});
+
+test('A 状态机', 'A3 一项失败 → 停下来等用户，不自动放行', async () => {
+    const clock = makeClock();
+    const d = createDock({ now: clock.now });
+    openBoth(d, clock);
+    d.done('db', { ok: true });
+    d.done('lore', { ok: false, err: 'LoreCodex 检索失败: timeout' });
+    eq(d.settle(), 'deciding', '有失败应该进入等用户');
+    const p = d.decide();
+    let settled = false;
+    p.then(() => { settled = true; });
+    await sleep(10);
+    eq(settled, false, '没人点之前不该自己放行');
+    eq(d.state.phase, 'deciding', '阶段');
+});
+
+test('A 状态机', 'A4 重试只重跑失败的那一项，成功的不动', async () => {
+    const clock = makeClock();
+    const d = createDock({ now: clock.now });
+    openBoth(d, clock);
+    clock.advance(500);
+    d.done('db', { ok: true });
+    d.done('lore', { ok: false, err: 'boom' });
+    d.settle();
+    const p = d.decide();          // 壳在这里等
+    const ids = d.retry();         // 用户点重试
+    eq(ids.length, 1, '重试的项数');
+    eq(ids[0], 'lore', '重试的是哪一项');
+    eq(d.state.items.db.status, 'ok', '数据库应该保持完成');
+    eq(d.state.items.db.ms, 500, '数据库耗时不该被清掉');
+    eq(d.state.items.lore.status, 'running', 'LoreCodex 应该重新跑起来');
+    eq(d.state.items.lore.attempts, 1, '重试次数');
+    eq(d.state.phase, 'running', '重试后回到执行中');
+    eq(await p, 'retry', '壳应该收到 retry');
+});
+
+test('A 状态机', 'A5 跳过 → 失败项标跳过，3 秒后收起', async () => {
+    const clock = makeClock();
+    const d = createDock({ now: clock.now, closeDelay: 3000 });
+    openBoth(d, clock);
+    d.done('db', { ok: true });
+    d.done('lore', { ok: false, err: 'boom' });
+    d.settle();
+    const p = d.decide();
+    d.skip();
+    eq(await p, 'skip', '壳应该收到 skip');
+    eq(d.state.items.lore.status, 'skipped', '失败项标跳过');
+    eq(d.state.phase, 'closing', '阶段');
+    clock.advance(3100);
+    eq(d.tick(), 'close', '3 秒后收起');
+});
+
+test('A 状态机', 'A6 停止 → 立刻收起，不管在什么阶段', async () => {
+    const clock = makeClock();
+    // 等用户决定的时候停
+    const d = createDock({ now: clock.now });
+    openBoth(d, clock);
+    d.done('db', { ok: true });
+    d.done('lore', { ok: false, err: 'boom' });
+    d.settle();
+    const p = d.decide();
+    d.stop();
+    eq(await p, 'stop', '壳应该收到 stop');
+    eq(d.tick(), 'close', '停止后立刻收');
+    eq(d.state.open, false, 'open');
+
+    // 两项都在跑、还没失败的时候也能停
+    const d2 = createDock({ now: clock.now });
+    openBoth(d2, clock);
+    d2.stop();
+    eq(d2.tick(), 'close', '执行中也能立刻停');
+});
+
+test('A 状态机', 'A7 勾了自动重试 → 倒计时到点自动重试', async () => {
+    const clock = makeClock();
+    const d = createDock({ now: clock.now });
+    d.setAuto(true, 3);
+    openBoth(d, clock);
+    d.done('db', { ok: true });
+    d.done('lore', { ok: false, err: 'boom' });
+    d.settle();
+    const p = d.decide();
+    eq(d.snapshot().countdown, 3, '倒计时起始秒数');
+    eq(d.snapshot().countdownKind, 'auto', '倒计时类型');
+    clock.advance(2000);
+    eq(d.tick(), '', '2 秒还没到');
+    eq(d.snapshot().countdown, 1, '还剩几秒');
+    clock.advance(1100);
+    eq(d.tick(), 'auto-retry', '到点应该自动重试');
+    let got = '';
+    p.then((v) => { got = v; });
+    await sleep(0);
+    eq(got, '', '自动重试只是「到点」，真正点下去的是回调');
+});
+
+test('A 状态机', 'A8 没勾自动重试 → 30 秒兜底自动跳过（不把酒馆卡死）', async () => {
+    const clock = makeClock();
+    const d = createDock({ now: clock.now, decideTimeout: 30 });
+    openBoth(d, clock);
+    d.done('db', { ok: true });
+    d.done('lore', { ok: false, err: 'boom' });
+    d.settle();
+    const p = d.decide();
+    eq(d.snapshot().countdownKind, 'timeout', '兜底倒计时');
+    clock.advance(29_000);
+    eq(d.tick(), '', '29 秒还没到');
+    clock.advance(1100);
+    eq(d.tick(), 'auto-skip', '30 秒后自动跳过');
+    d.skip();
+    eq(await p, 'skip', '壳收到 skip');
+});
+
+test('A 状态机', 'A9 失败项不能重试 → 不停下来（停下来也没用）', async () => {
+    const clock = makeClock();
+    const d = createDock({ now: clock.now });
+    d.begin('normal', { retryable: { db: false, lore: false } });
+    d.run('db');
+    d.run('lore');
+    d.done('db', { ok: false, err: '数据库挂了' });
+    d.done('lore', { ok: true });
+    d.settle();
+    eq(await d.decide(), 'continue', '不能重试就不该卡住酒馆');
+    eq(d.state.items.db.status, 'failed', '但失败原因要留在浮板上');
+});
+
+test('A 状态机', 'A10 没参与这一轮的项不挡路', async () => {
+    const clock = makeClock();
+    const d = createDock({ now: clock.now });
+    d.begin('normal', { retryable: { db: false, lore: true }, items: { lore: 'hidden' } });
+    d.run('db');
+    d.done('db', { ok: true });
+    eq(d.settle(), 'closing', '隐藏项不该让浮板一直转圈');
+});
+
+test('A 状态机', 'A11 done 幂等：气泡和事件各报一次不会翻来覆去', async () => {
+    const clock = makeClock();
+    const d = createDock({ now: clock.now });
+    openBoth(d, clock);
+    clock.advance(300);
+    d.done('db', { ok: true });
+    clock.advance(5000);
+    d.done('db', { ok: false, err: '晚到的失败' });
+    eq(d.state.items.db.status, 'ok', '已经是终态就不该被改写');
+    eq(d.state.items.db.ms, 300, '耗时也不该变');
+    // 终态之后晚到的「开始」也不该把它翻回执行中
+    d.run('db', '又来了');
+    eq(d.state.items.db.status, 'ok', '终态不该被 run 复活');
+});
+
+test('A 状态机', 'A12 一轮结束时有挂着的决定 → 作废并收起', async () => {
+    const clock = makeClock();
+    const d = createDock({ now: clock.now, closeDelay: 3000 });
+    openBoth(d, clock);
+    d.done('db', { ok: true });
+    d.done('lore', { ok: false, err: 'boom' });
+    d.settle();
+    const p = d.decide();
+    d.abandon();
+    eq(await p, 'continue', '作废后放行');
+    clock.advance(3100);
+    eq(d.tick(), 'close', '照常收起');
+});
+
+test('A 状态机', 'A13 新一轮开始会清干净上一轮的残留', async () => {
+    const clock = makeClock();
+    const d = createDock({ now: clock.now });
+    openBoth(d, clock);
+    d.done('db', { ok: false, err: '上一轮的错' });
+    d.begin('normal', { retryable: { db: false, lore: true } });
+    const snap = d.snapshot();
+    eq(snap.items.db.status, 'idle', '数据库回到待命');
+    eq(snap.items.db.err, '', '上一轮的错误不该带过来');
+    eq(snap.items.lore.status, 'idle', 'LoreCodex 回到待命');
+});
+
+test('A 状态机', 'A14 秒数在跑：执行中按真实时间累加', async () => {
+    const clock = makeClock();
+    const d = createDock({ now: clock.now });
+    d.begin('normal');
+    d.run('lore');
+    clock.advance(1234);
+    eq(d.snapshot().items.lore.elapsed, 1234, '执行中秒数');
+    d.done('lore', { ok: true });
+    clock.advance(5000);
+    eq(d.snapshot().items.lore.elapsed, 1234, '完成后冻结在总耗时');
+});
+
+// =====================================================================
+// B. 壳里的重试：停下来等 → 重试 → 结果赶在提示词被读走之前写回
+// =====================================================================
+
+const KEY = 'loreCodexGenerateInterceptor';
+const chat = [];
+let textarea = '';
+let prompt = {};
+
+function makeEmitter() {
+    const map = new Map();
+    return {
+        on(ev, fn) { if (!map.has(ev)) map.set(ev, []); map.get(ev).push(fn); },
+        makeFirst(ev, fn) { if (!map.has(ev)) map.set(ev, []); const a = map.get(ev); const i = a.indexOf(fn); if (i >= 0) a.splice(i, 1); a.unshift(fn); },
+        makeLast(ev, fn) { if (!map.has(ev)) map.set(ev, []); const a = map.get(ev); const i = a.indexOf(fn); if (i >= 0) a.splice(i, 1); a.push(fn); },
+        removeListener(ev, fn) { const a = map.get(ev) || []; const i = a.indexOf(fn); if (i >= 0) a.splice(i, 1); },
+        async emit(ev, ...args) {
+            for (const fn of [...(map.get(ev) || [])]) {
+                try { await fn(...args); } catch (e) { /* 忽略 */ }
+            }
+        },
+    };
+}
+const emitter = makeEmitter();
+const ctx = {
+    chat, name1: 'User', name2: 'AI', chatId: 'chat-1', eventSource: emitter,
+    extensionSettings: { st_tree_lore: { loreSenseEnabled: false } },
+    extensionPrompts: prompt,
+    substituteParams: (s) => String(s),
+    stopGeneration: () => {},
+};
+globalThis.window = { SillyTavern: { getContext: () => ctx } };
+globalThis.document = { getElementById: (id) => (id === 'send_textarea' ? { value: textarea } : null) };
+globalThis.toastr = {
+    warning(msg) { if (/LoreCodex/i.test(String(msg))) lc.toasts.push(String(msg)); },
+};
+
+const lc = { calls: 0, toasts: [], failPlan: [], log: [] };
+
+/** 假 LoreCodex：按 failPlan 决定这一趟成不成；失败时跟真的一样自己 catch + toastr */
+async function fakeInterceptor(chatArg, _cs, _abort, type) {
+    if (type === 'quiet') return;
+    lc.calls += 1;
+    const n = lc.calls;
+    const shouldFail = lc.failPlan[n - 1] === 'fail';
+    lc.log.push({ n, phase: 'enter' });
+    await sleep(5);
+    if (shouldFail) {
+        prompt.lorecodex_context = { value: '' };
+        globalThis.toastr.warning(`LoreCodex 检索失败: 模拟第 ${n} 次失败`);
+        lc.log.push({ n, phase: 'fail' });
+        return;
+    }
+    prompt.lorecodex_context = { value: `LORE(第${n}次)` };
+    lc.log.push({ n, phase: 'ok', value: prompt.lorecodex_context.value });
+}
+window[KEY] = fakeInterceptor;
+
+const sf = await load('../lib/parallel.js');
+const { setEnabled, setDecider, setObserve, onEvent, state } = sf;
+
+function resetLore() {
+    try { setEnabled(false); } catch (_) { /* 忽略 */ }
+    setDecider(null);
+    window[KEY] = fakeInterceptor;
+    chat.length = 0;
+    textarea = '';
+    prompt = {};
+    ctx.extensionPrompts = prompt;
+    lc.calls = 0; lc.toasts.length = 0; lc.log.length = 0; lc.failPlan = [];
+    state.last = null;
+    emitter.events?.clear?.();
+}
+
+/** 走完一次真实发送：只跑到拦截器为止（提示词还没组装） */
+async function sendTurn({ text = '第二句', loreSense = false } = {}) {
+    ctx.extensionSettings.st_tree_lore.loreSenseEnabled = loreSense;
+    textarea = text;
+    await emitter.emit('generation_started', 'normal', {}, false);
+    await emitter.emit('generation_after_commands', 'normal', {}, false);
+    const t = textarea;
+    textarea = '';
+    if (t) {
+        const m = { name: 'User', is_user: true, is_system: false, mes: t, send_date: 'x', extra: {} };
+        chat.push(m);
+        await emitter.emit('message_sent', chat.length - 1);
+        await emitter.emit('user_message_rendered', chat.length - 1);
+    }
+    const aborted = [];
+    await window[KEY](chat.slice(), 4096, (imm) => aborted.push(imm), 'normal');
+    return { aborted, promptValue: prompt.lorecodex_context?.value || '' };
+}
+
+test('B 壳内重试', 'B1 失败 → 停在壳里等用户 → 重试成功 → 槽位是新结果', async () => {
+    resetLore();
+    lc.failPlan = ['fail', 'ok'];
+    const events = [];
+    const off = onEvent((e) => events.push(e));
+    let decided = 0;
+    setDecider(async () => {
+        decided += 1;
+        return 'retry';
+    });
+    setEnabled(true);
+    const r = await sendTurn({ text: '第二句' });
+    off();
+
+    eq(lc.calls, 2, 'LoreCodex 跑了几次');
+    eq(r.promptValue, 'LORE(第2次)', '提示词槽位里应该是重试的结果');
+    eq(decided, 1, '问了几次「要不要重试」');
+    ok(events.some((e) => e.kind === 'lore-first' && e.ok === false), '应该先报一次失败');
+    ok(events.some((e) => e.kind === 'lore-retry' && e.attempt === 1), '应该报一次重试');
+    ok(events.some((e) => e.kind === 'lore-exit' && e.ok === true), '最后应该是成功');
+});
+
+test('B 壳内重试', 'B2 用户选跳过 → 只跑一次，直接放行', async () => {
+    resetLore();
+    lc.failPlan = ['fail'];
+    setDecider(async () => 'skip');
+    setEnabled(true);
+    const r = await sendTurn();
+    eq(lc.calls, 1, '不该重跑');
+    eq(r.promptValue, '', '跳过 = 本轮没有典籍注入');
+    eq(r.aborted.length, 0, '跳过不该 abort');
+});
+
+test('B 壳内重试', 'B3 用户选停止 → abort(true) 递进去，不再重试', async () => {
+    resetLore();
+    lc.failPlan = ['fail'];
+    setDecider(async () => 'stop');
+    setEnabled(true);
+    const r = await sendTurn();
+    eq(lc.calls, 1, '不该重跑');
+    eq(r.aborted.at(-1), true, '应该 abort(true)');
+});
+
+test('B 壳内重试', 'B4 没有浮板接管（decider 为 null）→ 行为跟以前一模一样', async () => {
+    resetLore();
+    lc.failPlan = ['fail'];
+    setDecider(null);
+    setEnabled(true);
+    const r = await sendTurn();
+    eq(lc.calls, 1, '只跑一次');
+    eq(r.promptValue, '', '失败就是空槽位，跟以前一样');
+    eq(r.aborted.length, 0, '不 abort');
+});
+
+test('B 壳内重试', 'B5 成功的一轮不会多问，也不会多跑', async () => {
+    resetLore();
+    let decided = 0;
+    setDecider(async () => { decided += 1; return 'continue'; });
+    setEnabled(true);
+    const r = await sendTurn();
+    eq(lc.calls, 1, '只跑一次');
+    eq(r.promptValue, 'LORE(第1次)', '槽位是第一次的结果');
+    eq(decided, 1, '成功也要问一句（数据库可能失败了），但只问一次');
+});
+
+test('B 壳内重试', 'B6 连输两次就收手，不会无限重试', async () => {
+    resetLore();
+    lc.failPlan = ['fail', 'fail', 'fail', 'fail'];
+    let decided = 0;
+    setDecider(async () => { decided += 1; return 'retry'; });
+    setEnabled(true);
+    const r = await sendTurn();
+    eq(lc.calls, 3, '第一趟 + 最多两次重试');
+    eq(decided, 3, '问了三轮');
+    eq(r.promptValue, '', '最终还是没有注入');
+});
+
+test('B 壳内重试', 'B7 只观察模式：并发开关关着也能套壳、也能报事件', async () => {
+    resetLore();
+    const events = [];
+    const off = onEvent((e) => events.push(e));
+    setEnabled(false);
+    setObserve(true);
+    eq(typeof window[KEY] === 'function' && !!window[KEY].__sfParallel, true, '壳应该还在');
+    const r = await sendTurn();
+    off();
+    eq(lc.calls, 1, '照样跑一次');
+    eq(r.promptValue, 'LORE(第1次)', '结果照常写进槽位');
+    ok(events.some((e) => e.kind === 'lore-enter'), '应该报到进入');
+    ok(events.some((e) => e.kind === 'lore-exit' && e.ok === true), '应该报到结束');
+    setObserve(false);
+});
+
+// =====================================================================
+
+async function runAll(filter = '') {
+    const list = results.filter((t) => !filter || t.name.startsWith(filter) || t.group === filter || t.group.startsWith(filter));
+    let failed = 0;
+    let lastGroup = '';
+    for (const t of list) {
+        if (t.group !== lastGroup) { console.log(`\n${t.group}`); lastGroup = t.group; }
+        try {
+            await t.fn();
+            console.log(`  PASS  ${t.name}`);
+        } catch (e) {
+            failed += 1;
+            console.log(`  FAIL  ${t.name}`);
+            console.log(`        ${e instanceof Fail ? e.message : (e?.stack ? e.stack.split('\n').slice(0, 3).join('\n        ') : e)}`);
+        }
+    }
+    console.log(`\n共 ${list.length} 条，通过 ${list.length - failed}，失败 ${failed}`);
+    if (muted.length) console.log(`（期间插件打了 ${muted.length} 条 warn，已静音）`);
+    return failed;
+}
+
+const failed = await runAll(process.argv[2] || '');
+process.exit(failed ? 1 : 0);

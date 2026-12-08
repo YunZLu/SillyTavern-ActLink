@@ -1884,3 +1884,204 @@ body.sf-modal-open {
         padding: 8px 4px;
     }
 }
+
+/* ── 浮板：并发执行状态条 ───────────────────────────────────────────────────
+ * 吸在顶栏下面（top 由 dock.js 现量 #top-settings-holder 得到，不写死）。
+ * 只占两行 + 一行动作，不遮挡聊天；宽度跟着内容走，手机上限 96vw。
+ */
+.sf-dock {
+    position: fixed;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 3005;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 20em;
+    max-width: min(96vw, 34em);
+    padding: 6px 10px;
+    border: 1px solid var(--sf-line);
+    border-radius: var(--sf-radius-sm);
+    background: var(--sf-bg);
+    color: var(--sf-fg);
+    box-shadow: var(--sf-shadow);
+    font-size: 0.86em;
+    line-height: 1.35;
+    pointer-events: auto;
+    backdrop-filter: blur(6px);
+}
+
+.sf-dock[hidden] {
+    display: none !important;
+}
+
+.sf-dock-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding-bottom: 2px;
+    border-bottom: 1px solid var(--sf-line);
+    opacity: 0.85;
+}
+
+.sf-dock-title {
+    font-size: 0.82em;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    opacity: 0.7;
+}
+
+.sf-dock-row {
+    display: grid;
+    grid-template-columns: auto auto 1fr auto auto;
+    align-items: center;
+    gap: 8px;
+    padding: 2px 0;
+}
+
+.sf-dock-row[hidden] {
+    display: none !important;
+}
+
+.sf-dock-name {
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.sf-dock-state {
+    font-size: 0.86em;
+    padding: 0 6px;
+    border-radius: 999px;
+    border: 1px solid var(--sf-line);
+    white-space: nowrap;
+}
+
+.sf-dock-row[data-status="running"] .sf-dock-state {
+    color: var(--sf-accent);
+    border-color: var(--sf-accent);
+    background: var(--sf-accent-soft);
+}
+
+.sf-dock-row[data-status="ok"] .sf-dock-state {
+    color: var(--sf-ok);
+    border-color: var(--sf-ok);
+}
+
+.sf-dock-row[data-status="failed"] .sf-dock-state {
+    color: var(--sf-danger);
+    border-color: var(--sf-danger);
+}
+
+.sf-dock-row[data-status="skipped"] .sf-dock-state,
+.sf-dock-row[data-status="idle"] .sf-dock-state {
+    opacity: 0.6;
+}
+
+.sf-dock-note {
+    font-size: 0.82em;
+    opacity: 0.65;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.sf-dock-time {
+    font-variant-numeric: tabular-nums;
+    font-size: 0.84em;
+    opacity: 0.75;
+    min-width: 3.2em;
+    text-align: right;
+}
+
+.sf-dock-retry,
+.sf-dock-act,
+.sf-dock-stop {
+    font: inherit;
+    font-size: 0.82em;
+    padding: 2px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--sf-line);
+    background: var(--sf-surface);
+    color: inherit;
+    cursor: pointer;
+}
+
+.sf-dock-retry[hidden] {
+    display: none !important;
+}
+
+.sf-dock-retry:hover:not(:disabled),
+.sf-dock-act:hover:not(:disabled),
+.sf-dock-stop:hover {
+    background: var(--sf-surface-hi);
+    border-color: var(--sf-accent);
+}
+
+.sf-dock-retry:disabled,
+.sf-dock-act:disabled {
+    opacity: 0.38;
+    cursor: not-allowed;
+}
+
+.sf-dock-stop {
+    color: var(--sf-danger);
+    border-color: color-mix(in srgb, var(--sf-danger) 55%, transparent);
+}
+
+.sf-dock-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 4px;
+    padding-top: 6px;
+    border-top: 1px solid var(--sf-line);
+}
+
+.sf-dock-actions[hidden] {
+    display: none !important;
+}
+
+.sf-dock-count {
+    flex: 1 1 auto;
+    font-size: 0.8em;
+    opacity: 0.8;
+    min-width: 0;
+}
+
+/* 自动重试：挂在并发开关下面，是开关的附属选项，不是浮板上的按钮 */
+.sf-par-sub {
+    margin-top: -4px;
+    padding-left: 18px;
+    border-style: dashed;
+}
+
+.sf-par-delay {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.82em;
+    padding-left: 18px;
+    opacity: 0.85;
+}
+
+.sf-par-delay input {
+    width: 4.2em;
+    text-align: center;
+}
+
+@media (max-width: 600px) {
+    .sf-dock {
+        min-width: 0;
+        width: 96vw;
+        font-size: 0.8em;
+    }
+
+    .sf-dock-note {
+        display: none;
+    }
+
+    .sf-dock-row {
+        grid-template-columns: auto auto 1fr auto;
+    }
+}

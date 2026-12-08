@@ -13,6 +13,8 @@ import * as store from './lib/store.js';
 import * as foreign from './lib/foreign.js';
 import * as rulesLib from './lib/rules.js';
 import * as parallel from './lib/parallel.js';
+import * as dock from './lib/dock.js';
+import { createSources } from './lib/dock-sources.js';
 import { flattenScenes, filterByChapter, listVolumes } from './lib/scenes.js';
 
 const ctxOf = () => window.SillyTavern.getContext();
@@ -51,6 +53,9 @@ const state = {
     importFileLabel: '',
     /** 数据库召回 ∥ LoreCodex 并发 */
     parallelLore: false,
+    /** 有插件失败时自动重试（默认关：重试要花 API 钱） */
+    autoRetry: false,
+    autoRetryDelay: 3,
 };
 
 const TITLE_MODES = [
@@ -243,6 +248,18 @@ function injectDrawer() {
                 </span>
             </label>
             <div id="sf_par_stat" class="sf-status"></div>
+            <label class="sf-par sf-par-sub" title="浮板上出现失败时，倒计时到点自动重试失败的那一项">
+                <input type="checkbox" id="sf_auto_retry" />
+                <span>
+                    <b>失败后自动重试</b>
+                    <i>两个插件都跑完、且有失败时，倒计时到点自动重试失败的那一项（成功的结果保持不动）。重试会再花一次 API 费用，默认关。</i>
+                </span>
+            </label>
+            <div class="sf-par-delay">
+                <span>倒计时</span>
+                <input id="sf_auto_delay" class="text_pole" type="number" min="1" max="30" step="1" />
+                <span>秒（1–30）</span>
+            </div>
             <div class="sf-themerow">
                 <span class="sf-themelabel">皮肤</span>
                 <div class="sf-themes">
@@ -293,6 +310,18 @@ function injectDrawer() {
         applyParallel();
     });
     applyParallel();
+    $('#sf_auto_retry').prop('checked', state.autoRetry).on('change', function () {
+        state.autoRetry = $(this).prop('checked');
+        persistSettings();
+        applyDockAuto();
+    });
+    $('#sf_auto_delay').val(state.autoRetryDelay).on('change input', function () {
+        const n = Number($(this).val());
+        state.autoRetryDelay = Number.isFinite(n) ? Math.min(30, Math.max(1, Math.round(n))) : 3;
+        persistSettings();
+        applyDockAuto();
+    });
+    applyDockAuto();
     // 跑完一轮把「提前了多少」写出来，否则用户看不出这个开关到底有没有生效
     ctxOf().eventSource?.on('generation_ended', () => {
         const last = parallel.state.last;
@@ -339,6 +368,198 @@ function renderParStat() {
         : '已开，但还没找到 LoreCodex 的拦截器（可能还在加载，或它在扩展列表里被停用了）。');
 }
 
+// ── 浮板：并发执行状态条 ────────────────────────────────────────────────────
+//
+// 位置：吸在顶栏下面（lib/dock.js 每次显示时现量高度）。
+// 状态来源：
+//   数据库   —— 看它自己的通知气泡（lib/dock-sources.js），结束信号用酒馆事件
+//   LoreCodex —— 我们自己的拦截器壳报上来（lib/parallel.js 的 onEvent）
+// 动作：重试 / 跳过 只在有失败时可点；停止任何时候都能点。
+//
+// 一条重要约束（决定了整个时序）：重试只有在「本轮提示词还没被读走」时才有用。
+// 提示词在 script.js:5184 的 getCombinedPrompt 里被读走，而拦截器链是 4505 的
+// await —— 所以壳**不返回**，5184 就还没开始。浮板的重试就停在这个缝里做。
+
+let dockSources = null;
+let dockReady = false;
+
+/** 数据库重试入口。它现在没暴露，哪天 shujuku 挂出这个全局就自动生效 */
+function dbRetryEntry() {
+    const fn = window.ACU_retryLastPlot_ACU;
+    return typeof fn === 'function' ? fn : null;
+}
+
+function joinNote(a, b) {
+    return [a, b].filter(Boolean).join(' · ');
+}
+
+function applyDockAuto() {
+    if (!dockReady) return;
+    dock.setAuto(state.autoRetry, state.autoRetryDelay);
+}
+
+/** LoreCodex 的生命周期（壳里报的，只有它知道成没成） */
+function onLoreLifecycle(ev) {
+    if (!ev || !dock.isOpen()) return;
+    switch (ev.kind) {
+        case 'lore-early':
+        case 'lore-enter':
+            dock.run('lore', ev.via === 'early' ? '提前起跑' : '翻书中');
+            break;
+        case 'lore-first':
+            // 壳里的第一趟出结果了 —— 这时浮板才知道要不要停下来问用户
+            dock.done('lore', { ok: ev.ok, err: ev.err });
+            break;
+        case 'lore-retry':
+            dock.run('lore', `第 ${ev.attempt + 1} 次尝试`);
+            break;
+        case 'lore-exit':
+            if (ev.stopped) dock.skipItem('lore');
+            else dock.done('lore', { ok: ev.ok });
+            // 壳已经退出来了，这时候再没有人在等「用户决定」：
+            // 万一还有别的失败项把浮板推进了 deciding，直接放行收起，
+            // 否则它会在那儿空转 30 秒等一个永远不会来的点击。
+            dock.abandon();
+            break;
+        default:
+            break;
+    }
+}
+
+/**
+ * 壳在拦截器里问「要不要停」。返回 'retry' / 'stop' / 'continue'。
+ * 没有需要决定的事会立刻拿到 'continue'，不会拖慢任何一轮。
+ */
+async function decideForDock() {
+    const verdict = await dock.decide();
+    if (verdict === 'retry') return 'retry';
+    if (verdict === 'stop') return 'stop';
+    return 'continue';
+}
+
+function onDockStarted(type, _params, dryRun) {
+    if (dryRun || (type && type !== 'normal')) return;
+    dockSources?.reset();
+    const loreOk = parallel.available();
+    const items = loreOk ? {} : { lore: 'hidden' };
+    const opened = dock.begin('normal', {
+        retryable: { db: !!dbRetryEntry(), lore: loreOk },
+        items,
+    });
+    if (opened) dockSources?.start();
+}
+
+/**
+ * 数据库这一摊干完了。两个事件各管一种模式：
+ *   GENERATION_AFTER_COMMANDS → 剧情推进（llm / 交火）
+ *   USER_MESSAGE_RENDERED     → 向量召回（向量表格）
+ * 监听器排最后 = 跑在它之后（酒馆是逐个 await 监听器的）。
+ */
+function onDbGate(kind, type, dryRun) {
+    if (!dockSources || !dock.isOpen() || dryRun || type === 'quiet') return;
+    const st = dock.snapshot()?.items?.db?.status;
+    // 已经有结论就不再动（两个事件会先后到）
+    if (st && st !== 'idle' && st !== 'running') return;
+    if (!dockSources.dbSeen) {
+        // 剧情推进这一趟没见到气泡：可能是向量模式，等 USER_MESSAGE_RENDERED 再说
+        if (kind === 'vector') dock.hide('db');
+        return;
+    }
+    const r = dockSources.finishDb();
+    dock.done('db', { ok: r.ok, err: r.err });
+}
+
+function onDockEnded() {
+    if (!dock.isOpen()) {
+        dockSources?.stop();
+        return;
+    }
+    const snap = dock.snapshot();
+    // 还没结论的项：这一轮根本没走到它（没发消息 / 被打断），别让它挂着转圈
+    if (snap.items.db.status === 'idle' || snap.items.db.status === 'running') {
+        const r = dockSources?.finishDb();
+        if (r?.seen) dock.done('db', { ok: r.ok, err: r.err });
+        else dock.hide('db');
+    }
+    if (snap.items.lore.status === 'idle' || snap.items.lore.status === 'running') dock.hide('lore');
+    dock.abandon();
+    dockSources?.stop();
+}
+
+function runDockRetry(id) {
+    const ids = dock.retry(id);
+    if (!ids.length) return;
+    // 数据库那一项（现在没有入口，按钮是灰的；有入口时在这里调）
+    if (ids.includes('db')) {
+        const fn = dbRetryEntry();
+        if (!fn) return;
+        try {
+            fn();
+        } catch (err) {
+            toast('error', `数据库重试失败：${err?.message || err}`);
+        }
+    }
+    // LoreCodex 的重试由壳自己在拦截器里做（decideForDock 拿到 'retry'），这里不用管
+}
+
+function runDockSkip() {
+    dock.skip();
+}
+
+function runDockStop() {
+    dock.stop();
+    try {
+        // 酒馆的停止：abort 掉请求 + 发 generation_stopped
+        // → 数据库那边收到就取消向量等待门，我们这边收到就把拦截器壳放行
+        ctxOf().stopGeneration?.();
+    } catch (err) {
+        console.warn('[SceneForge] 停止生成失败', err);
+    }
+}
+
+function setupDock() {
+    if (dockReady) return;
+    dockReady = true;
+
+    dockSources = createSources({
+        onDbRun: (feature, text) => dock.run('db', joinNote(feature, text)),
+        onDbTick: (feature, text) => dock.run('db', joinNote(feature, text)),
+        onLoreRun: (text) => dock.run('lore', text),
+        onLoreTick: (text) => dock.run('lore', text),
+    });
+
+    dock.init({
+        auto: { on: state.autoRetry, delay: state.autoRetryDelay },
+        onRetry: (id) => runDockRetry(id),
+        onSkip: () => runDockSkip(),
+        onStop: () => runDockStop(),
+        onAutoRetry: () => runDockRetry(''),
+        onAutoSkip: () => runDockSkip(),
+    });
+
+    parallel.onEvent(onLoreLifecycle);
+    parallel.setDecider(decideForDock);
+    try {
+        // 只观察模式：并发开关关着也把壳套上，浮板才有 LoreCodex 那一行
+        parallel.setObserve(true);
+    } catch (err) {
+        console.warn('[SceneForge] 浮板没接上 LoreCodex', err);
+    }
+
+    const es = ctxOf().eventSource;
+    const first = (ev, fn) => (typeof es.makeFirst === 'function' ? es.makeFirst(ev, fn) : es.on(ev, fn));
+    const last = (ev, fn) => (typeof es.makeLast === 'function' ? es.makeLast(ev, fn) : es.on(ev, fn));
+    first('generation_started', onDockStarted);
+    last('GENERATION_AFTER_COMMANDS', (type, _p, dryRun) => onDbGate('plot', type, dryRun));
+    last('USER_MESSAGE_RENDERED', () => onDbGate('vector'));
+    es.on('generation_ended', onDockEnded);
+    es.on('generation_stopped', () => dock.stop());
+    es.on('chat_id_changed', () => {
+        dockSources?.stop();
+        dock.stop();
+    });
+}
+
 function loadSettings() {
     const settings = ctxOf().extensionSettings;
     if (!settings[MODULE_KEY]) settings[MODULE_KEY] = {};
@@ -352,6 +573,10 @@ function loadSettings() {
     state.readerHeight = Number(s.readerHeight) || 0;
     state.exportChat = s.exportChat && typeof s.exportChat === 'object' ? s.exportChat : null;
     state.parallelLore = !!s.parallelLore;
+    state.autoRetry = !!s.autoRetry;
+    state.autoRetryDelay = Number.isFinite(Number(s.autoRetryDelay)) && Number(s.autoRetryDelay) >= 1
+        ? Math.min(30, Math.round(Number(s.autoRetryDelay)))
+        : 3;
     state.rules = rulesLib.mergeWithBuiltin(s.chapRules);
     applyCustomCss(state.customCss);
     applyTheme(state.theme);
@@ -370,6 +595,8 @@ function persistSettings() {
     s.readerHeight = state.readerHeight;
     s.exportChat = state.exportChat || null;
     s.parallelLore = !!state.parallelLore;
+    s.autoRetry = !!state.autoRetry;
+    s.autoRetryDelay = state.autoRetryDelay;
     s.chapRules = state.rules.map((r) => ({ id: r.id, name: r.name, rule: r.rule, enable: !!r.enable, source: r.source }));
     ctx.saveSettingsDebounced();
 }
@@ -1625,6 +1852,7 @@ async function init() {
         return;
     }
     injectDrawer();
+    setupDock();
     await refreshCorpora();
 }
 
