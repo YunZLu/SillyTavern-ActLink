@@ -176,7 +176,7 @@ async function B() {
     reset(); primePrevTurn(); setEnabled(true);
     const total = await sendTurn({ text: '第二句', dbRecallMs: 800 });
     out({
-        scenario: 'B 与数据库召回重叠',
+        scenario: 'B 向量表格召回 800ms（消息进 chat 之后）',
         totalMs: total,
         interceptorCalls: lc.calls,
         query: lc.log.find((x) => x.fn === 'retrieval' && x.phase === 'query')?.query,
@@ -327,7 +327,7 @@ async function L() {
     reset(); primePrevTurn(); setEnabled(true);
     const total = await sendTurn({ text: '第二句', plotMs: 2000 });
     out({
-        scenario: 'L 剧情推进 2s（LoreSense 关 → 抢跑重叠）',
+        scenario: 'L LLM / 交火 2s（LoreSense 关 → 抢跑重叠）',
         totalMs: total,
         interceptorCalls: lc.calls,
         query: lc.log.find((x) => x.fn === 'retrieval' && x.phase === 'query')?.query,
@@ -342,7 +342,7 @@ async function M() {
     ctx.extensionSettings.st_tree_lore.loreSenseEnabled = true;
     const total = await sendTurn({ text: '第二句', plotMs: 2000 });
     out({
-        scenario: 'M 剧情推进 2s（LoreSense 开 → 让路，不重叠）',
+        scenario: 'M LLM / 交火 2s（LoreSense 开 → 让路，不重叠）',
         totalMs: total,
         interceptorCalls: lc.calls,
         query: lc.log.find((x) => x.fn === 'retrieval' && x.phase === 'query')?.query,
