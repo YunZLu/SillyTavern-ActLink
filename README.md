@@ -210,6 +210,21 @@ style.css         面板样式
 
 ## 更新记录
 
+### v1.8.4
+- **修「并发时 LoreCodex 拿不到本轮这句话」**。`runLoreRetrieval` 读的是
+  `getContext().chat`（`index.js:1094`），不是传进去的那个数组；而 `generation_started`
+  那一刻这句话**还没进 chat**（实测 `chat.length = 0`，输入框里倒还留着字），
+  所以提前跑 = 拿上一句去检索
+- 做法：**自己把这句话拼进去**。取输入框里的文字 → 造一条 `{ is_user, mes }` →
+  `push` 进 `ctx.chat` → **同步**调 LoreCodex → **同步** `splice` 掉。
+  三步之间没有任何 `await`，单线程下酒馆看不到这条临时消息；
+  而 `buildRetrievalInput`（`index.js:1065`）在第一次 `await` 之前就把 query 取走了，
+  它拿到的正是本轮这句话
+- 只在「正常发新消息」（`type === 'normal'`）时拼。重生成 / 滑动 / 继续时输入框里
+  可能是你刚打的下一句，拼进去就检索错了，这种情况改成盯 `chat` 等真消息进来
+- 实测：起跑时 `chat` 末尾就是「这句里有专有名词·测试」，最终 `chat` 里这条
+  **只出现一次**（没有脏数据）；召回 ∥ 检索重叠 1136ms；停止仍然 24ms 生效
+
 ### v1.8.3
 - **修「停止键停不掉 LoreCodex」**。根因在酒馆和 LoreCodex 两边，跟并发无关：
 
