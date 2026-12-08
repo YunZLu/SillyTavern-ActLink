@@ -17,6 +17,20 @@ import { flattenScenes, filterByChapter, listVolumes } from './lib/scenes.js';
 
 const ctxOf = () => window.SillyTavern.getContext();
 
+/**
+ * 进度浮层 / 弹窗接管 / 拦截器套壳必须尽早生效 ——
+ * 不能等设置面板注入成功（面板找不到宿主就会 return，那样弹窗就没人拦了）。
+ * eventSource 可能比我们晚一点点，起来之前每 250ms 再试，最多 10 秒。
+ */
+(function bootProgress(n = 0) {
+    try {
+        progress.install();
+    } catch (err) {
+        console.warn('[SceneForge] 进度模块启动失败', err);
+    }
+    if (!progress.state.installed && n < 40) setTimeout(() => bootProgress(n + 1), 250);
+})();
+
 const MODULE_KEY = 'scene_forge';
 
 // 只读的别人的书在 state.corpusId 里带前缀，避免和自己库里的同名 id 撞车

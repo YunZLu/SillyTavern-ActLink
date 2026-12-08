@@ -13,7 +13,9 @@
     --sf-accent: var(--SmartThemeQuoteColor, #4a7dff);
     --sf-accent-soft: rgba(74, 125, 255, 0.16);
     --sf-accent-fg: #ffffff;
-    --sf-danger: var(--SmartThemeEmColor, #e05555);
+    /* 失败色固定成红：不要跟 --SmartThemeEmColor 走 ——
+       很多主题把它设成灰色/白色，浮层上的红点就成了「灰点」，看不出是失败 */
+    --sf-danger: #e05555;
     --sf-warn: #d99a2b;
     --sf-ok: #2e9e5b;
     --sf-radius: 12px;
@@ -257,14 +259,24 @@ body[data-sf-theme="sakura"] {
     max-width: 11em;
 }
 
-.sf-pg-item[data-state="running"] .sf-pg-dot {
+.sf-pg-item[data-state="run"] .sf-pg-dot {
     background: var(--sf-accent);
     opacity: 1;
     animation: sf-pg-pulse 1s ease-in-out infinite;
 }
 
+.sf-pg-item[data-state="run"] .sf-pg-val {
+    color: var(--sf-accent);
+    opacity: 1;
+}
+
 .sf-pg-item[data-state="ok"] .sf-pg-dot {
     background: var(--sf-ok);
+    opacity: 1;
+}
+
+.sf-pg-item[data-state="ok"] .sf-pg-val {
+    color: var(--sf-ok);
     opacity: 1;
 }
 
@@ -278,7 +290,19 @@ body[data-sf-theme="sakura"] {
     opacity: 1;
 }
 
-.sf-pg-item[data-state="skipped"],
+.sf-pg-item[data-state="stop"] .sf-pg-dot {
+    background: var(--sf-danger);
+    opacity: 0.7;
+}
+
+.sf-pg-item[data-state="stop"] .sf-pg-val {
+    color: var(--sf-danger);
+    opacity: 0.9;
+}
+
+.sf-pg-item[data-state="skip"],
+.sf-pg-item[data-state="off"],
+.sf-pg-item[data-state="wait"],
 .sf-pg-item[data-state="idle"] {
     opacity: 0.45;
 }
@@ -286,6 +310,35 @@ body[data-sf-theme="sakura"] {
 .sf-pg-item.is-current .sf-pg-name {
     text-decoration: underline;
     text-underline-offset: 3px;
+}
+
+/* 右上角的小 ✕：跑着的时候随时能停，不用等失败 */
+.sf-pg-x {
+    display: none;
+    flex: none;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    margin-left: auto;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--sf-fg);
+    font-size: 0.9em;
+    line-height: 18px;
+    text-align: center;
+    opacity: 0.5;
+    cursor: pointer;
+}
+
+.sf-pg.is-live .sf-pg-x {
+    display: block;
+}
+
+.sf-pg-x:hover {
+    opacity: 1;
+    color: var(--sf-danger);
+    background: rgba(255, 255, 255, 0.08);
 }
 
 .sf-pg-acts {
@@ -296,6 +349,10 @@ body[data-sf-theme="sakura"] {
 
 .sf-pg.has-error .sf-pg-acts {
     display: flex;
+}
+
+.sf-pg.has-error .sf-pg-x {
+    display: none;
 }
 
 .sf-pg-btn {
