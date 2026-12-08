@@ -63,164 +63,27 @@ git clone https://github.com/YunZLu/SillyTavern-SceneForge
 
 > 章节范围、楼层标题都属于**导出**参数，导入只管把整本切好放进书库。
 
-## 数据库 + LoreCodex：两家怎么配合
+## 数据库 ∥ LoreCodex 并发
 
-这里的「数据库」指的是 **龙血玄黄·数据库**（`third-party/shujuku`，v1.4.3），
-**不是**酒馆自带的 Vector Storage。
+侧栏面板里有一个开关，就一件事：**让 LoreCodex 在向量召回还在跑的时候就开始检索**。
 
-两家介入生成的方式完全不同，所以**不存在「谁先谁后」的冲突**：
+原来这两段是串起来的——世界书加载完、向量召回算完，酒馆才调 LoreCodex 的拦截器，再等它检索一遍。
+打开这个开关后，`generation_started` 一到就把 LoreCodex 拉起来跑，酒馆待会儿真调它时直接拿结果，
+不再跑第二遍。省下的是「召回耗时」和「LoreCodex 耗时」里较短的那一段。
 
-| | 怎么进生成 | 干什么 | 写到哪里 |
-|---|---|---|---|
-| 龙血玄黄·数据库 | 没有 `generate_interceptor`，**直接卡住宿主的 `eventSource.emit`** | 交火召回、剧情推进、填表 | 自己的数据表 / 世界书 |
-| LoreCodex | manifest 里声明了 `generate_interceptor`，被酒馆串行调用 | 树检索 | `setExtensionPrompt('lorecodex_context', …)` |
+**不会冲突**，因为两家都不往 chat 数组里塞消息：
 
-### 它俩原本是一前一后，我们把它改成并行
+| | 写到哪里 | 读什么 |
+|---|---|---|
+| Vector Storage | `setExtensionPrompt('3_vectors', …)` | 它自己的向量库 |
+| LoreCodex | `setExtensionPrompt('lorecodex_context', …)` | `getContext().chat`（不是传进来的数组） |
 
-数据库把 `eventSource.emit` **替换掉了**：碰上 `user_message_rendered` 这类事件，
-它先 `await` 派发监听器、再 `await wait()` 在里面做召回，
-**整个 emit 的 promise 要等召回做完才 resolve**，而酒馆 `await` 的正是这个 promise。
+各写各的提示词槽位，组装提示词时两个都读得到，谁先算完都不影响。所以「谁先插入」这件事根本不存在。
 
-这几个事件全都发生在 `runGenerationInterceptors`（`public/script.js:4505`）**之前**，
-所以不干预的话顺序是：
+保底：提前那次报错、或者类型对不上（重 roll / 静默生成），就退回「酒馆来调时再跑一遍」，行为跟没开一样。
+LoreCodex 的拦截器被声明了两次（`lorecodex/` 和 `lorecodex.bak/`）时也只会跑一次。
 
-```
-点发送 → GENERATION_STARTED → 用户消息渲染【数据库召回，卡住】
-      → 酒馆调拦截器【LoreCodex 检索】 → 组装提示词 → 请求 → 回复
-```
-
-**做法**（回到最早 `lib/parallel.js` 那个思路）：用户消息一渲染完，
-就先把 LoreCodex 拉起来跑；酒馆待会儿真调它时直接等这一次的结果，不再跑第二遍。
-
-敢提前调是因为看了它的源码：
-
-```js
-globalThis.loreCodexGenerateInterceptor = async function (chat, _contextSize, _abort, type) {
-    if (type === 'quiet') return;
-    await Promise.allSettled([runLoreRetrieval(chat)…, runLoreSenseWorldbook(chat)]);
-};
-```
-
-- `_contextSize` / `_abort` 是下划线参数，**它根本没用**；
-- `runLoreRetrieval` 读的是 `getContext().chat`，**不是传进来的 chat**
-  （源码注释写了原因：传进来那份已套过正则、拼过附件）。
-
-**为什么挂在 `user_message_rendered` 而不是 `generation_started`**：
-酒馆是先发 `GENERATION_STARTED`、再把用户这句话写进 `chat` 的
-（实测两者差 500~800ms）。挂在 `generation_started` 上会让 LoreCodex 拿着**上一句**
-去检索。挂在渲染之后，`chat` 里已经有这一句了，输入才对。
-
-**保底**：提前那次失败 / 类型对不上（`quiet`、swipe）→ 老老实实调用原函数，
-行为跟没开一样，不会把这一轮搞坏。
-
-实测（召回 2.5s、检索 1.5s）：检索在召回开始前 4ms 起跑，**重叠 1601ms**。
-
-**同一个拦截器在一轮里被调用多次时只跑一次。** 按「这一轮的 chat 数组 + 拦截器」去重，
-第二遍直接复用第一遍的结果。常见起因是装了两个同名的扩展目录（`lorecodex/` 和
-`lorecodex.bak.xxx/` 的 manifest 都声明了 `loreCodexGenerateInterceptor`），
-酒馆会把同一个函数连着调两遍——原生顺序下也是两遍，等于白跑一次检索、多花一次 LLM 钱。
-遇到这种目录建议直接删掉备份那份。
-
-## 进度浮层（失败可重试 / 随时可停）
-
-这一版浮层**只管生成之前那一段**：数据库的召回 + LoreCodex 的检索。
-生成的时候，顶部菜单栏下面会浮出一条小横条：
-
-```
-● 数据库 执行中 1.3s · 召回   ● LoreCodex 执行中 0.8s   ✕
-```
-
-- **准备中**：点完发送就出现，表示这一轮已经开了
-- **执行中 1.2s · 召回**：数据库正卡在宿主事件里做召回，秒数实时跳
-- **执行中 1.2s**：LoreCodex 正在检索（和上面那格**同时**在跑）
-- **完成 1.8s**：绿点 + 耗时
-- **失败 · 检索出错**：红点 + 一句短语（全文在悬停 title 和控制台里）
-- **已停止 / 已跳过 / 未参与**：灰掉
-
-**两家都收工后再留 2 秒就消失**，把屏幕还回去。
-两家的**通知气泡都不接管**（见下面「提示消息：不接管」），它们该弹照弹。
-
-> 以前浮层是「真有一家跑起来才出现」，所以数据库那段召回是黑屏；
-> 后来又误把 `generate_after_data`（请求发出**之前**就发的）当成结束信号，
-> 于是浮层只活一两秒就自己收掉了。现在只认 `generation_ended`，
-> 而且「没人在跑」是从浮层自己的 200ms 心跳里数出来的，不依赖某个事件。
-
-失败时会多一行按钮：
-
-```
-● 数据库 完成 0.6s · 召回   ● LoreCodex 失败 · 连不上服务
-[重试]  [跳过]  [停止]
-```
-
-- **重试**：只重跑 LoreCodex，不用把整条消息重新生成一遍
-- **跳过**：这一家不管了，生成继续（提示词里就没有它的内容）
-- **停止**：中止这一轮，**消息不发送**
-
-两家同时失败时会**排队问**，不会互相顶掉；人走开了等满 90 秒自动按「跳过」处理。
-
-### 两家的状态是怎么看出来的
-
-**LoreCodex** 好办——它是个拦截器，套壳就能拿到「开始 / 结束 / 抛错」：
-
-| 状态 | 依据 |
-| --- | --- |
-| 执行中 | 拦截器被调用、还没返回（含我们抢跑的那次） |
-| 完成 | 正常返回 |
-| 失败 | 抛错 / 超过 45 秒没结束 / 它自己弹了 toastr 报错 |
-
-**数据库**没法套壳（它没有 `generate_interceptor`），只能量它卡住的那个 emit：
-
-| 状态 | 依据 |
-| --- | --- |
-| 召回中 | 它卡住的宿主事件（`user_message_rendered` / `worldinfo_entries_loaded` / `generate_after_data` / `chat_completion_prompt_ready`）的 `emit` 还没 resolve |
-| 完成 | 上面那个 `emit` resolve 了，且耗时 ≥ 150ms |
-| 未参与 | 那一发 `emit` 一闪而过（< 150ms），或者整轮都没动静 |
-
-量召回耗时的方式是把 `eventSource.emit` 包一层。shujuku 会替换 `emit`，
-我们得套在**它的外面**才量得准 —— 它比我们加载得晚（`loading_order: 200`），
-所以每次生成开始都会重新检查一次，发现 `emit` 被换掉就再套一层
-（里面那层靠一个深度标记让路，不会重复计时）。
-
-> 数据库失败**不给重试按钮**——召回没法从外部重跑，给了也是假按钮，只标红点。
-
-### 停止：两家一起停，并且不发消息
-
-跑着的时候横条右端有个 **✕**，点它就是「这一轮到此为止」：
-
-1. 两家的状态立刻变 **已停止**
-2. 还在拦截器阶段：调酒馆给的 `abort(true)`，`runGenerationInterceptors` 看到这个标记会
-   **直接 break 掉剩下的拦截器**，`Generate()` 随即 `return`，**这条消息不会发给模型**
-3. 已经过了拦截器阶段（数据库在提示词组装之后才动手）：改用 `stopGeneration()` 掐掉酒馆的请求
-4. 正在 `await` 的进度跟踪立刻醒过来，不会卡在那儿等超时
-
-酒馆自己的停止按钮（`.mes_stop`）接的是同一个动作。
-
-> 注意：所谓「停」是**停在这一轮**。LoreCodex 的 `activeRetrievalAbort` 是模块内私有、
-> 数据库的填表也没有对外停止接口，已经发出的请求会在后台自己跑完，结果写进自己的地方就没人看了。
-> 对用户来说结果是一样的：消息不发、下一轮从头再来。
-
-### 提示消息：不接管
-
-**两家的通知气泡都原样保留，SceneForge 一律不碰。**
-
-之前几版试过接管：LoreCodex 用 toastr 好拦，但龙血玄黄·数据库用的是它自己的通知中心
-（`showToastr_ACU`，不走 toastr），只能去动它设置里的「静默模式」。
-那个开关是**全有或全无**的，而且存在它自己的 profile 里 —— 换配置档、重装、换隔离码就掉回
-`false`，弹窗又回来了；改成每轮动态开关又要反复写它的设置。坑太多，v1.9.4 整块拆掉了。
-
-现在：**它弹它的，我们只在浮层上显示进度。** 想安静就把数据库自己的「静默模式」打开，
-那是它的设置，跟我们无关。
-
-### 关于「消息回到输入框」
-
-**酒馆没有这个机制。** 生成失败时 `onError` 只是 `unblockGeneration` 再抛出去，
-`stopGeneration()` 只是 `abortController.abort()`，都不会把用户消息塞回 `#send_textarea`。
-所以中止后那条用户消息仍然留在聊天里、没有回复，要你自己删掉重发。
-
-插件从头到尾没碰过输入框；「跳过」也不会——跳过只是让这一家不管，生成继续往下走，回复照常出现。
-
-浮层**钉在顶部菜单栏下面**（`top-bar` 底边 + 8px），桌面上相对聊天区居中。
-不贴输入框是有原因的：手机上键盘弹起、输入框换行变高时它跟着上下跳，还会压住刚发出去的消息。
+> 面板上那行小字会写「上一轮提前了 X 秒」，开着没生效（比如 LoreCodex 被停用）会直接说找不到拦截器。
 
 ## 从幕回到聊天楼层（新建分支）
 
@@ -333,7 +196,7 @@ lib/store.js      IndexedDB 读写（自己的库 sceneforge_store_v1）
 lib/foreign.js    只读读取 LoreCodex 的书库（lorecodex_browser_store_v2）
 lib/core_utils.js 通用小工具
 lib/llm_flags.js  LLM 相关标记
-lib/progress.js   进度浮层 + 让 LoreCodex 和数据库召回并行
+lib/parallel.js   数据库召回 ∥ LoreCodex 并发（一个开关，不碰 chat 数组）
 style.css         面板样式
 ```
 
@@ -342,129 +205,25 @@ style.css         面板样式
 - 只支持 IndexedDB 存储；LoreCodex 的 `st-files` 跨设备模式不读
 - 只导入 `.txt` / `.md` / `.epub`；世界书 `.json` 和 `.lorepack.json` 请在 LoreCodex 里导入（导完这里能看见）
 - 不做 LLM 摘要、不做角色绑定、不做检索注入——这些留在 LoreCodex
-- 数据库（龙血玄黄·数据库）的状态只能靠它公开的 API 推断：**没有「当前在跑哪一段」的接口**，所以阶段名来自性能 span，粒度粗；它内部失败但没留下 `success:false` 的 span 时，这边看不出来
+- 「数据库 ∥ LoreCodex 并发」只调**顺序**，不改两家的检索逻辑：LoreCodex 拿到的还是召回**写入之前**的 `ctx.chat`（它本来就只读 `ctx.chat`，原生顺序下也一样），所以检索结果和没开时一致
 - 手机 / 竖屏下书库管理面板改为全屏铺满（`100dvh` + 安全区内边距），不再用桌面那种居中浮层
 
 ## 更新记录
 
-### v1.9.5
-- **修「浮层一直在，但一直不动」的最后一条路**：如果两家都卡在「准备中 / 等待」，
-  说明这一轮根本没走到拦截器（生成被中断、宿主没发 `generation_ended`）。
-  以前这种情况会一直挂着不更新，现在 15 秒后当作「未参与」，浮层照常退休
-- 心跳里定位 / 渲染 / 计时**各包各的 try/catch**：以前是同一个 `try`，
-  `place()` 一抛异常后面的 `render()` 就被跳过，表现就是「浮层在、数字不动」
-- `show()` 里的 `place()` 也包了：定位算不出来也不能让浮层不出现
-
-### v1.9.4
-- **回到最早的 `lib/parallel.js` 思路，砍掉所有接管**。v1.9.1~v1.9.3 一路加进来的
-  「数据库静默模式」「LoreCodex toastr 拦截」全部拆掉 —— 两家的通知气泡原样保留，
-  SceneForge 只显示进度，不碰它们的设置
-- **并行改回「用户消息一渲染就把 LoreCodex 拉起来跑」**，和 `0d8224e` 那版一样简单。
-  但触发点从 `generation_started` 挪到 `user_message_rendered`：实测酒馆是先发
-  `GENERATION_STARTED`、再把用户这句话写进 `chat` 的（差 500~800ms），
-  挂在 `generation_started` 上会让 LoreCodex 拿**上一句**去检索
-- **修「浮层一直出现但不更新」**：包壳只在启动时做一次，别家扩展后来把
-  `window.loreCodexGenerateInterceptor` / `eventSource.emit` 重新赋值，我们的壳就丢了，
-  于是那两格永远停在「准备中 / 等待」。现在**每秒补一次壳**（幂等），
-  心跳里也包了 try/catch，绝不会因为一次异常把刷新停掉
-- 面板去掉「接管数据库的通知气泡」勾选框，状态行只报告两家在不在
-
-### v1.9.3
-- **浮层「只显示一两秒」是 bug，已修**：`onEnded` 同时挂在了 `generate_after_data` 上，
-  可那个事件是**请求发出之前**就发的 —— 浮层在回复还在生成的时候就把自己收掉了。
-  现在只认 `generation_ended`，而且「没人在跑」由浮层自己的 200ms 心跳数出来，不依赖某个事件
-- **数据库召回 ∥ LoreCodex 检索，真的并行了**。v1.9.2 里我写过「并行不可能」——那是错的。
-  做法：在数据库开始卡 `emit` 的那一瞬间替 LoreCodex 先跑（`startLoreEarly()`），
-  等酒馆真的轮到拦截器时直接 await 那个已在跑的 promise。
-  实测召回 2.5s + 检索 1.5s：重叠 1544ms，总耗时 4.0s → 2.6s
-- **填表不再接管**。这一版浮层只管生成之前那一段，两家收工后再留 2 秒就消失
-- **气泡按阶段借还**：生成前打开数据库的静默模式（召回气泡让位给浮层），
-  两家收工后自动关掉，把提示还给数据库，填表的气泡照常弹
-- 删掉填表追踪那一套（`registerTableFillStartCallback` / `isTableFillInProgress` /
-  性能 span / 2 分钟尾巴），模块少了两百多行
-
-### v1.9.2
-- **修「一开始没有浮层，数据库跑完了浮层才出现」**。根因不是并发没做好，是**浮层出现得太晚**：
-  以前只在「真的有一家开始跑」时才 `show()`，而数据库的召回卡在
-  `user_message_rendered` / `worldinfo_entries_loaded` 这些**宿主事件**里，
-  那段时间浮层是空的 —— 用户只看到什么都没发生，然后 LoreCodex 突然冒出来
-- 现在 `generation_started` 就出现，数据库那格先写「准备中」
-- **新增召回阶段观测**：把 `eventSource.emit` 包一层（套在 shujuku 的壳外面），
-  量出它在被卡住的事件里花了多久 —— 于是能看到「执行中 1.2s · 召回」实时跳，
-  结束后变成「召回 1.3s · 待填表」，然后 LoreCodex 才开始
-- **顺手修掉两个假状态**：① 数据库的 table-update 回调偶尔在没开始填表时空放一发，
-  以前会记成「完成 0.0s」，看着像它跑过了；② 召回期间冒出来的 table-update
-  是在应用召回结果，以前会被误判成填表完成
-- 真实时间线（手机视口、走 UI 发送）：浮层从 4921ms 提前到 3720ms 出现，
-  也就是**从 `generation_started` 那一刻**就有，而不是等 LoreCodex
-
-### v1.9.1
-- **静音开关改成「策略」并且默认打开**。之前那个勾只是显示数据库当前开没开，
-  等于用户得自己先点一次才有用；而且数据库的静默模式存在它自己的 profile 里，
-  换配置档 / 重装 / 换隔离码就掉回 `false`，弹窗又回来了
-- 现在勾上 = SceneForge 负责把它按住：数据库一出现就打开它的静默模式，被关掉会重新打开；
-  取消勾选 = 完全不碰。策略存在 `extension_settings.scene_forge.acuSilent`
-- **实测过效果**：调数据库自己的 `importTableAsJson('')` 触发一条 error 通知 ——
-  静默关时出现 1 个 `.acu-notice-bubble`，静默开时 0 个
-- 顺带确认了静默模式**确实落盘**：`extension_settings.__userscripts.shujuku_v120__userscript_settings_v1`
-  → `shujuku_v120_profile_v1____default____settings`（JSON 字符串）里 `silentModeEnabled: true`
-- 失败行补了提示：数据库失败时鼠标停上去会说明「气泡被静音了，详细原因去它面板看」
-
-### v1.9.0
-- **「数据库」认错人了，已换成龙血玄黄·数据库（`third-party/shujuku`）**。
-  之前盯的是酒馆自带的 Vector Storage（`vectors_rearrangeChat`），而 shujuku 根本没有
-  `generate_interceptor`，套壳套不到、它的通知也不走 toastr —— 所以弹窗一直没拦住
-- **删掉「数据库 ∥ LoreCodex 并发」开关**：那是按 Vector Storage 设计的，对 shujuku 不适用
-  （当时以为它只在 `CHAT_COMPLETION_PROMPT_READY` 才动手，**这个判断是错的**，
-  它还会卡在更早的宿主事件上 —— 详见 v1.9.2）
-- **数据库状态改成观察它的公开 API**：填表开始/完成回调、`isTableFillInProgress()`、
-  性能 span 里的 `metrics.success === false`。填表在回复之后才跑，所以浮层会在生成结束后
-  继续盯 2 分钟，填表一开始重新出现
-- **数据库的气泡用它自己的开关静音**：面板新增「静音数据库的气泡」，等于替你打开
-  shujuku 设置里的「静默模式」（`features.set('silentModeEnabled', true)`），不改它代码
-- 数据库失败只标红点，**不给重试按钮**（它的填表没法从外部重跑）
-- `generation_started` 的幂等改成时间窗判断（150ms），修掉「停止之后下一轮 HUD 不刷新」
-
-### v1.8.4
-- **并发之前是假的，现在是真的**：酒馆的拦截器循环是串行的，第一家的 wrapper 堵着，
-  第二家根本轮不到。改成「最后被调用的那一家才等结果」，其余先放行。
-  实测两家各 2000ms：4026ms → 2113ms
-- **浮层挪到顶部菜单栏下方**（`top-bar` 底边 +8px，桌面相对聊天区居中）。
-  之前贴输入框上沿，手机上键盘弹起时它会跟着跳，还压住刚发出去的消息
-- **同一轮里同一家被调用多次只跑一次**（装了 `lorecodex.bak` 这类重复目录时，酒馆会把
-  同一个拦截器连着调两遍，等于白跑一次检索）
-- **`generation_started` 幂等**：重复触发不会把已经跑起来的状态清掉、二次起跑
-- 用**真实 `Generate()` 链路**验证过：并发关 / 并发开，发到后端的请求体逐字相同
-  （10 条消息、两个提示词槽位都在）；停止后后端请求数为 0、chat 长度不变
-
-### v1.8.3
-- **弹窗接管加宽并前移**：不再靠「三个词开头」碰运气，覆盖 `Vector Storage` /
-  `Vectorization aborted|failed|partial` / `Failed to vectorize file` / `Ingesting file` /
-  `WebLLM` / `LoreCodex 检索失败` / `树检索` / `书库`；并且从**页面加载那一刻**就挂上，
-  不再依赖设置面板注入成功（之前面板找不到宿主就直接 return，弹窗就没人拦）
-- **状态说人话**：「排队」改成明确的三态 —— `执行中 1.2s` / `完成 0.8s` / `失败 · 检索出错`，
-  另有 `已停止` / `已跳过` / `未参与`。浮层只在真有一家跑起来时才出现，不再每次生成先闪一下
-- **一键停止**：跑着的时候横条右端有 ✕，点了两家立刻变「已停止」，并且调 `abort(true)`
-  让酒馆跳过剩下的拦截器、**这条消息不发送**；酒馆自己的停止按钮接的是同一个动作
-- **两家同时失败改成排队问**，不会后一个把前一个顶成「已跳过」
-- **扩展被停用显示「未参与」**，不会一直挂着「等待」
-- 失败色固定成红（原来跟着 `--SmartThemeEmColor` 走，很多主题把它设成灰的，红点看不出是失败）
-
-### v1.8.2
-- **生成期间拦掉 Vector Storage / LoreCodex 的 toastr 弹窗**，改成浮层上的红点 + 一句短语；
-  同时把这个 toast 当成「它失败了」的判定信号（这两家都会把异常自己吃掉，不会抛出来）
-- **藏掉 LoreCodex 自己的进度条**，浮层出来时不重复显示
-- **点酒馆的停止按钮会立刻放行**，不会卡在等用户选的那一步；等满 90 秒也自动跳过
-
 ### v1.8.1
-- **新增生成进度浮层**：输入框上方一条小横条，实时显示「数据库 / LoreCodex」是排队、正在跑（秒数跳动）
-  还是成功。生成成功自动淡出，失败就留在最下面，给「重试 / 跳过 / 停止」。
-  重试只重跑那一家，不用重新生成整条消息。
+- **整体回退到 v1.8.0 那版**：只有「数据库 ∥ LoreCodex 并发」一个开关，没有进度浮层、
+  没有对任何插件弹窗的接管、没有重试/跳过按钮。停止就是酒馆自己的停止键。
+  v1.9.x 那一串（浮层、静默接管、超时重试）全部撤掉，需要的话在 `v1.9.5` 标签里
+- 唯一改动：**起跑时机从 `generation_started` 挪到 `user_message_rendered`**。
+  实测 `GENERATION_STARTED` 发出来的时候 chat 里还没有刚发的这句话（消息要等
+  `MESSAGE_SENT` 才进去），在那时提前跑等于拿上一句去检索。`user_message_rendered`
+  是「这句话已经在 chat 里」的最早时刻，实测提前 0~10ms，重叠 1.5s 左右
+- 实测：召回 5075~7620ms，检索 5071~6658ms，重叠 1583ms，无报错
 
 ### v1.8.0
 - **新增「数据库 ∥ LoreCodex 并发」开关**：向量召回还在跑的时候就让 LoreCodex 开始检索，两段重叠。
-  Vector 只从数组里移走消息、LoreCodex 根本不碰数组，各写各的 `setExtensionPrompt` 槽位，
-  所以谁先算完都不影响结果。提前那次失败会自动退回正常调用；`lorecodex.bak` 那个重复 manifest 也只会跑一次。
+  两家都不往 chat 数组里塞消息（各写各的 `setExtensionPrompt` 槽位），所以谁先算完都不影响结果。
+  提前那次失败会自动退回正常调用；`lorecodex.bak` 那个重复 manifest 也只会跑一次。
 
 ### v1.7.2
 - **修复选了分卷后建分支跑到错误的楼层**：幕列表的序号原来是「筛选后列表的下标」，选了某一卷就从头数 0、1、2…，于是在第 120 章那一幕上点分支，实际是在 30 楼建的分支。现在**序号和分支楼层都按整本书算**（`buildFloorMap()` 以 `node_id` 建表），选「第四卷」看到的就是 90–119，点最后一幕就去 119 楼建分支。章节范围筛选同理。

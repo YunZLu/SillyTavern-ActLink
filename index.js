@@ -12,24 +12,10 @@ import * as importer from './lib/importer.js';
 import * as store from './lib/store.js';
 import * as foreign from './lib/foreign.js';
 import * as rulesLib from './lib/rules.js';
-import * as progress from './lib/progress.js';
+import * as parallel from './lib/parallel.js';
 import { flattenScenes, filterByChapter, listVolumes } from './lib/scenes.js';
 
 const ctxOf = () => window.SillyTavern.getContext();
-
-/**
- * 进度浮层 / 弹窗接管 / 拦截器套壳必须尽早生效 ——
- * 不能等设置面板注入成功（面板找不到宿主就会 return，那样弹窗就没人拦了）。
- * eventSource 可能比我们晚一点点，起来之前每 250ms 再试，最多 10 秒。
- */
-(function bootProgress(n = 0) {
-    try {
-        progress.install();
-    } catch (err) {
-        console.warn('[SceneForge] 进度模块启动失败', err);
-    }
-    if (!progress.state.installed && n < 40) setTimeout(() => bootProgress(n + 1), 250);
-})();
 
 const MODULE_KEY = 'scene_forge';
 
@@ -64,6 +50,7 @@ const state = {
     importName: '',
     importFileLabel: '',
     /** 数据库召回 ∥ LoreCodex 并发 */
+    parallelLore: false,
 };
 
 const TITLE_MODES = [
@@ -248,7 +235,14 @@ function injectDrawer() {
             </div>
             <button type="button" id="sf_open_manager" class="menu_button sf-btn">打开书库管理面板</button>
             <button type="button" id="sf_export" class="menu_button sf-btn sf-btn-primary">导出到聊天记录</button>
-            <div id="sf_pair_stat" class="sf-status"></div>
+            <label class="sf-par" title="数据库召回还在跑的时候就让 LoreCodex 开始检索">
+                <input type="checkbox" id="sf_par" />
+                <span>
+                    <b>数据库 ∥ LoreCodex 并发</b>
+                    <i>数据库召回还在跑的时候就让 LoreCodex 开始检索，两段重叠。两家各写各的提示词槽位，不碰同一个消息数组，谁先算完都不影响。</i>
+                </span>
+            </label>
+            <div id="sf_par_stat" class="sf-status"></div>
             <div class="sf-themerow">
                 <span class="sf-themelabel">皮肤</span>
                 <div class="sf-themes">
@@ -293,66 +287,51 @@ function injectDrawer() {
     });
     $('#sf_open_manager').on('click', () => openManager());
     $('#sf_export').on('click', () => runExport(state.scope));
-    progress.install();
-    renderPairStat();
-    // 两家可能比我们加载得晚，先盯一会儿把状态行补对
-    let parTick = 0;
-    const parTimer = setInterval(() => {
-        parTick += 1;
-        renderPairStat();
-        const has = progress.available();
-        if ((has.db && has.lore) || parTick > 30) clearInterval(parTimer);
-    }, 500);
-    ctxOf().eventSource?.on('generation_started', () => setTimeout(renderPairStat, 0));
-}
-
-/**
- * 这一行只报告「两家在不在」。找不到就点名，不影响生成。
- * 提示消息一律不接管 —— 两家的气泡都原样保留。
- */
-function renderPairStat() {
-    restoreAcuSilentOnce();
-    const has = progress.available();
-    const miss = [];
-    if (!has.db) miss.push('数据库（龙血玄黄·数据库）');
-    if (!has.lore) miss.push('LoreCodex');
-    const base = '生成时 LoreCodex 会和数据库的召回同时跑；两家的通知气泡都不接管，原样保留。';
-    $('#sf_pair_stat').text(miss.length ? `${base} 没找到：${miss.join('、')}` : base);
-}
-
-/**
- * 一次性迁移：v1.9.1~v1.9.3 接管过数据库的「静默模式」，把它打开过。
- * 这一版不接管了，所以升级后替用户**关回去一次**，之后再也不碰。
- *
- * 判据：设置里没有 acuSilentMigrated 这个标记。如果 acuSilent 明确是 false，
- * 说明当时用户自己关掉了接管，那就不动它。
- */
-let acuMigrateT0 = 0;
-function restoreAcuSilentOnce() {
-    const settings = ctxOf().extensionSettings;
-    if (!settings[MODULE_KEY]) settings[MODULE_KEY] = {};
-    const s = settings[MODULE_KEY];
-    if (s.acuSilentMigrated) return;
-    const A = window.AutoCardUpdaterAPI;
-    if (!A?.features?.set) return; // 数据库还没加载，下次轮询再来
-    if (!acuMigrateT0) acuMigrateT0 = Date.now();
-    let on = false;
-    try { on = !!A.features.getAll?.().silentModeEnabled; } catch (_) { /* 忽略 */ }
-    if (s.acuSilent !== false && on) {
-        try {
-            A.features.set('silentModeEnabled', false);
-            console.info('[SceneForge] 已把数据库的「静默模式」关回去：这一版不再接管通知气泡');
-        } catch (_) { /* 忽略 */ }
-        s.acuSilentMigrated = true;
+    $('#sf_par').prop('checked', state.parallelLore).on('change', async function () {
+        state.parallelLore = $(this).prop('checked');
         persistSettings();
+        applyParallel();
+    });
+    applyParallel();
+    // 跑完一轮把「提前了多少」写出来，否则用户看不出这个开关到底有没有生效
+    ctxOf().eventSource?.on('generation_ended', () => {
+        const last = parallel.state.last;
+        if (!state.parallelLore || !last) return;
+        $('#sf_par_stat').text(`上一轮 LoreCodex 提前 ${(last.headMs / 1000).toFixed(2)}s 开跑（酒馆调它的时候它已经跑了这么久）`);
+    });
+}
+
+/** 一个开关：LoreCodex 和向量召回并发。开不起来就当没开，不影响聊天。 */
+function applyParallel() {
+    if (!state.parallelLore) {
+        try { parallel.setEnabled(false); } catch (_) { /* 没装成功过，无所谓 */ }
+        $('#sf_par_stat').text('');
         return;
     }
-    // 数据库的设置在它自己那边异步加载，刚启动时读到的是默认值 false。
-    // 多等几秒再定论，免得「没看见就当作没有」，然后它加载完又把 true 顶回来。
-    if (Date.now() - acuMigrateT0 > 8000) {
-        s.acuSilentMigrated = true;
-        persistSettings();
+    try {
+        // 不在这里拦「找不到拦截器」：LoreCodex 可能比我们加载得晚，
+        // 模块会在每次 generation_started 重新套壳，等它出现就自动接上
+        parallel.setEnabled(true);
+    } catch (err) {
+        $('#sf_par_stat').text(`开启失败：${err?.message || err}`);
+        console.warn('[SceneForge] 并发开关没开成', err);
+        return;
     }
+    renderParStat();
+    // 面板刚打开时 LoreCodex 可能还没定义，盯一小会儿把状态行补对
+    let n = 0;
+    const timer = setInterval(() => {
+        n += 1;
+        renderParStat();
+        if (parallel.available() || n > 20) clearInterval(timer);
+    }, 500);
+}
+
+function renderParStat() {
+    if (!state.parallelLore) return;
+    $('#sf_par_stat').text(parallel.available()
+        ? '已开：用户消息一进 chat 就让 LoreCodex 起跑，不等数据库召回跑完。'
+        : '已开，但还没找到 LoreCodex 的拦截器（可能还在加载，或它在扩展列表里被停用了）。');
 }
 
 function loadSettings() {
@@ -367,6 +346,7 @@ function loadSettings() {
     state.exportTo = String(s.exportTo || '');
     state.readerHeight = Number(s.readerHeight) || 0;
     state.exportChat = s.exportChat && typeof s.exportChat === 'object' ? s.exportChat : null;
+    state.parallelLore = !!s.parallelLore;
     state.rules = rulesLib.mergeWithBuiltin(s.chapRules);
     applyCustomCss(state.customCss);
     applyTheme(state.theme);
@@ -384,6 +364,7 @@ function persistSettings() {
     s.exportTo = state.exportTo;
     s.readerHeight = state.readerHeight;
     s.exportChat = state.exportChat || null;
+    s.parallelLore = !!state.parallelLore;
     s.chapRules = state.rules.map((r) => ({ id: r.id, name: r.name, rule: r.rule, enable: !!r.enable, source: r.source }));
     ctx.saveSettingsDebounced();
 }
