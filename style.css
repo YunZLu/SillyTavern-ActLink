@@ -264,6 +264,8 @@ body[data-sf-theme="sakura"] {
     justify-content: center;
     padding: 3vh 3vw;
     overscroll-behavior: contain;
+    /* 弹窗内偶尔有横向滚动的内容（分卷 chip 那一排），别让它把整页顶出 44px */
+    overflow: hidden;
 }
 
 /* 打开弹窗时锁住背景滚动：避免手机上页面滚过之后 fixed 定位偏移 */
@@ -344,6 +346,20 @@ body.sf-modal-open {
 .sf-mgr-body {
     flex-direction: row;
     align-items: stretch;
+}
+
+/* 书库下拉：只在手机上出现（桌面端左边那栏列表更好用） */
+.sf-book-bar {
+    display: none;
+    flex: none;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--sf-line);
+    background: var(--sf-surface-low);
+}
+
+.sf-book-bar select {
+    width: 100%;
+    max-width: none;
 }
 
 .sf-list-pane {
@@ -478,6 +494,8 @@ body.sf-modal-open {
     flex: 1;
     min-width: 0;
     overflow-y: auto;
+    /* 横滑只发生在 .sf-chips 里面，别把整页顶出去 */
+    overflow-x: hidden;
     position: relative;
 }
 
@@ -581,6 +599,28 @@ body.sf-modal-open {
 
 .sf-fold .sf-table {
     padding: 0 4px 4px;
+}
+
+/* 分卷明细的行可以点：点一下只看这卷，再点一下回到全书 */
+.sf-vol-row {
+    cursor: pointer;
+}
+
+.sf-vol-row td {
+    transition: background 0.12s ease;
+}
+
+.sf-vol-row:hover td {
+    background: var(--sf-surface);
+}
+
+.sf-vol-row.active td {
+    background: var(--sf-accent-soft);
+    color: var(--sf-fg);
+}
+
+.sf-vol-row.active td:first-child {
+    box-shadow: inset 2px 0 0 var(--sf-accent);
 }
 
 .sf-table {
@@ -728,6 +768,41 @@ body.sf-modal-open {
     flex: none;
     font-size: 0.9em;
     opacity: 0.55;
+}
+
+/* 幕行上的「新建分支」：只在记着导出聊天时出现 */
+.sf-hidden {
+    display: none !important;
+}
+
+.sf-scene-branch {
+    flex: none;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid var(--sf-line);
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    opacity: 0.55;
+    font-size: 11px;
+    line-height: 1;
+    cursor: pointer;
+    transition: opacity 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.sf-scene-branch:hover {
+    opacity: 1;
+    color: var(--sf-accent);
+    border-color: var(--sf-accent);
+}
+
+.sf-scene-branch:disabled {
+    opacity: 0.3;
+    cursor: default;
 }
 
 /* 右栏正文：桌面常驻，手机上折成底部一条 */
@@ -1347,13 +1422,13 @@ body.sf-modal-open {
         flex-direction: column;
     }
 
-    /* 书库列表横着排一条，把竖着的空间全让给幕列表 */
+    /* 手机上一律用顶部下拉选书，横滑的卡片条整个收掉 */
+    .sf-book-bar {
+        display: block;
+    }
+
     .sf-list-pane {
-        width: 100%;
-        max-height: none;
-        flex: none;
-        border-right: none;
-        border-bottom: 1px solid var(--sf-line);
+        display: none;
     }
 
     .sf-pane-title {

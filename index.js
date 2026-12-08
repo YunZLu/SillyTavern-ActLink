@@ -34,7 +34,10 @@ const state = {
     sceneQuery: '',
     readerOpen: false,
     readerHeight: 0,
+    foldOpen: false,
     exportSet: [],
+    exportChat: null,
+    exportChatOk: false,
     titleMode: 'none',
     theme: 'auto',
     customCss: '',
@@ -103,12 +106,16 @@ function uuidv4() {
 /** 自己库里的 + LoreCodex 里能借来看的，一起列出来。 */
 async function refreshCorpora() {
     state.corpora = await store.listCorpora();
+    let foreignList = [];
     try {
-        state.foreignCorpora = await foreign.listCorpora();
+        foreignList = await foreign.listCorpora();
     } catch (err) {
         console.warn('[SceneForge] 读取 LoreCodex 书库失败', err);
-        state.foreignCorpora = [];
     }
+    // 已经复制进自己库的，就不再列成「只读」——那本现在是我的书了，能删能改
+    const ownIds = new Set(state.corpora.map((c) => c.id));
+    state.foreignCorpora = foreignList.filter((c) => !ownIds.has(c.id));
+
     const known = new Set([
         ...state.corpora.map((c) => c.id),
         ...state.foreignCorpora.map((c) => foreignKey(c.id)),
@@ -120,6 +127,7 @@ async function refreshCorpora() {
     }
     renderCorpusSelect();
     await loadCurrentPack();
+    verifyExportChat();
 }
 
 async function loadCurrentPack() {
@@ -130,18 +138,27 @@ async function loadCurrentPack() {
     renderPanelMeta();
 }
 
+/** 换书：下拉框、书库列表都走这里，保证两边状态一致。 */
+async function selectBook(id) {
+    if (id === state.corpusId) return;
+    state.corpusId = id;
+    state.sceneQuery = '';
+    state.foldOpen = false;
+    persistSettings();
+    renderCorpusSelect();
+    resetSelection();
+    await loadCurrentPack();
+    await verifyExportChat();
+    renderManager();
+}
+
 function currentCorpusMeta() {
     if (isForeignId(state.corpusId)) return state.foreignCorpora.find((c) => c.id === rawId(state.corpusId)) || null;
     return state.corpora.find((c) => c.id === state.corpusId) || null;
 }
 
-function renderCorpusSelect() {
-    const $sel = $('#sf_corpus');
-    if (!$sel.length) return;
-    if (!state.corpora.length && !state.foreignCorpora.length) {
-        $sel.html('<option value="">（暂无书库，请先导入）</option>');
-        return;
-    }
+/** 书库下拉的选项：自己的在前，只读的归到一个 optgroup 里。 */
+function bookOptionsHtml() {
     const opt = (c, id, tag) => {
         const scenes = c.indexData?.stats?.scenes ?? 0;
         return `<option value="${esc(id)}"${id === state.corpusId ? ' selected' : ''}>${esc(c.config?.name || c.id)}（${scenes} 幕）${tag}</option>`;
@@ -150,7 +167,24 @@ function renderCorpusSelect() {
     if (state.foreignCorpora.length) {
         html += `<optgroup label="来自 LoreCodex（只读）">${state.foreignCorpora.map((c) => opt(c, foreignKey(c.id), ' · 只读')).join('')}</optgroup>`;
     }
-    $sel.html(html);
+    return html;
+}
+
+function renderCorpusSelect() {
+    const empty = !state.corpora.length && !state.foreignCorpora.length;
+    const $sel = $('#sf_corpus');
+    if ($sel.length) {
+        $sel.html(empty ? '<option value="">（暂无书库，请先导入）</option>' : bookOptionsHtml());
+    }
+    renderBookSelect();
+}
+
+/** 管理面板顶部的书库下拉（手机上用它换书，比横着滑省事）。 */
+function renderBookSelect() {
+    const $sel = $('#sf_book_select');
+    if (!$sel.length) return;
+    const empty = !state.corpora.length && !state.foreignCorpora.length;
+    $sel.html(empty ? '<option value="">（暂无书库，先导入一本）</option>' : bookOptionsHtml());
 }
 
 function renderPanelMeta() {
@@ -158,7 +192,7 @@ function renderPanelMeta() {
     const $btn = $('#sf_export');
     if (!state.pack) {
         $meta.text(state.corpusId ? '书库读取失败，试试刷新' : '未选择书库');
-        $btn.prop('disabled', true).text('导出当前幕到聊天记录');
+        $btn.prop('disabled', true).text('导出到聊天记录');
         return;
     }
     const all = flattenScenes(state.pack);
@@ -168,7 +202,7 @@ function renderPanelMeta() {
     const tail = picked.length ? `0–${picked.length - 1} 楼` : '没有可导出的幕';
     const ro = isForeignId(state.corpusId) ? '只读 · ' : '';
     $meta.text(`${ro}共 ${all.length} 幕 · 导出 ${picked.length} 幕（${tail}）· ${fmtChars(chars)}`);
-    $btn.prop('disabled', picked.length === 0).text('导出当前幕到聊天记录');
+    $btn.prop('disabled', picked.length === 0).text('导出到聊天记录');
 }
 
 // ── 侧边栏面板 ──────────────────────────────────────────────────────────────
@@ -196,7 +230,7 @@ function injectDrawer() {
                 <select id="sf_title_mode" class="text_pole" title="导出到聊天时，每层楼第一行写什么"></select>
             </div>
             <button type="button" id="sf_open_manager" class="menu_button sf-btn">打开书库管理面板</button>
-            <button type="button" id="sf_export" class="menu_button sf-btn sf-btn-primary">导出当前幕到聊天记录</button>
+            <button type="button" id="sf_export" class="menu_button sf-btn sf-btn-primary">导出到聊天记录</button>
             <div class="sf-themerow">
                 <span class="sf-themelabel">皮肤</span>
                 <div class="sf-themes">
@@ -218,9 +252,7 @@ function injectDrawer() {
         persistSettings();
     });
     $('#sf_corpus').on('change', async function () {
-        state.corpusId = String($(this).val() || '');
-        persistSettings();
-        await loadCurrentPack();
+        await selectBook(String($(this).val() || ''));
     });
     $('#sf_title_mode').on('change', function () {
         state.titleMode = String($(this).val() || 'none');
@@ -256,6 +288,7 @@ function loadSettings() {
     state.exportFrom = String(s.exportFrom || '');
     state.exportTo = String(s.exportTo || '');
     state.readerHeight = Number(s.readerHeight) || 0;
+    state.exportChat = s.exportChat && typeof s.exportChat === 'object' ? s.exportChat : null;
     state.rules = rulesLib.mergeWithBuiltin(s.chapRules);
     applyCustomCss(state.customCss);
     applyTheme(state.theme);
@@ -272,6 +305,7 @@ function persistSettings() {
     s.exportFrom = state.exportFrom;
     s.exportTo = state.exportTo;
     s.readerHeight = state.readerHeight;
+    s.exportChat = state.exportChat || null;
     s.chapRules = state.rules.map((r) => ({ id: r.id, name: r.name, rule: r.rule, enable: !!r.enable, source: r.source }));
     ctx.saveSettingsDebounced();
 }
@@ -348,6 +382,9 @@ function openManager() {
                     <button type="button" id="sf_close" class="menu_button sf-btn-sm sf-close-btn">关闭</button>
                 </div>
             </div>
+            <div class="sf-book-bar">
+                <select id="sf_book_select" class="text_pole" title="选择书库"></select>
+            </div>
             <div class="sf-modal-body sf-mgr-body">
                 <div class="sf-list-pane">
                     <div class="sf-pane-title">书库<span id="sf_list_count" class="sf-pane-count"></span></div>
@@ -365,6 +402,9 @@ function openManager() {
                             <div class="sf-reader-name" id="sf_reader_name">点任意一幕看正文</div>
                         </div>
                         <div class="sf-reader-nav">
+                            <button type="button" id="sf_reader_branch" class="menu_button sf-btn-sm sf-hidden" title="在导出的聊天里对应楼层新建分支">
+                                <i class="fa-solid fa-code-branch"></i>
+                            </button>
                             <button type="button" id="sf_prev" class="menu_button sf-btn-sm" title="上一幕">‹</button>
                             <button type="button" id="sf_next" class="menu_button sf-btn-sm" title="下一幕">›</button>
                         </div>
@@ -403,6 +443,9 @@ function openManager() {
 
     $('#sf_close').on('click', closeManager);
     $('#sf_modal').on('click', (e) => { if (e.target.id === 'sf_modal') closeManager(); });
+    $('#sf_book_select').on('change', async function () {
+        await selectBook(String($(this).val() || ''));
+    });
     $('#sf_refresh').on('click', async () => { await refreshCorpora(); renderManager(); });
     $('#sf_delete').on('click', deleteCurrent);
     $('#sf_file').on('change', async function () {
@@ -456,6 +499,9 @@ function openManager() {
     });
     $('#sf_prev').on('click', () => selectScene(state.sceneIndex - 1));
     $('#sf_next').on('click', () => selectScene(state.sceneIndex + 1));
+    $('#sf_reader_branch').on('click', () => {
+        if (state.sceneIndex >= 0) createBranchAt(state.sceneIndex);
+    });
 
     bindReaderResize();
 
@@ -475,6 +521,8 @@ function openManager() {
     renderTitleModes();
     renderRangeInputs();
     renderManager();
+    // 每次打开都重新核一遍：那份聊天可能在别处被删了
+    verifyExportChat();
 }
 
 let rangeTimer = 0;
@@ -506,11 +554,7 @@ function renderBookList() {
     const item = (c, id, isForeign) => {
         const st = c.indexData?.stats || {};
         const active = id === state.corpusId ? ' active' : '';
-        // 已经复制到自己库里的，标一下，免得看到两个同名书不知道哪个是哪个
-        const copied = isForeign && state.corpora.some((own) => own.id === c.id);
-        const badge = isForeign
-            ? `<span class="sf-badge">只读</span>${copied ? '<span class="sf-badge sf-badge-ok">已复制</span>' : ''}`
-            : '';
+        const badge = isForeign ? '<span class="sf-badge">只读</span>' : '';
         return `<div class="sf-item${active}${isForeign ? ' is-foreign' : ''}" data-id="${esc(id)}">
             <div class="sf-item-name">${esc(c.config?.name || c.id)}</div>
             <div class="sf-item-sub">${badge}${st.scenes ?? 0} 幕 · ${fmtChars(st.total_chars)}</div>
@@ -525,14 +569,8 @@ function renderBookList() {
         html += state.foreignCorpora.map((c) => item(c, foreignKey(c.id), true)).join('');
     }
     $list.html(html);
-    $list.find('.sf-item').on('click', async function () {
-        state.corpusId = String($(this).data('id'));
-        state.sceneQuery = '';
-        persistSettings();
-        renderCorpusSelect();
-        resetSelection();
-        await loadCurrentPack();
-        renderManager();
+    $list.find('.sf-item').on('click', function () {
+        selectBook(String($(this).data('id')));
     });
 }
 
@@ -590,7 +628,14 @@ function renderDetail() {
         ? `<div class="sf-warns">${report.warnings.map((w) => `<div class="sf-warn sf-warn-${esc(w.level)}">${esc(w.message)}</div>`).join('')}</div>`
         : '<div class="sf-ok">结构预检通过，未发现异常。</div>';
 
-    const volRows = report.seriesBreakdown.map((s) => `<tr><td>${esc(s.name)}</td><td>${s.arcs}</td><td>${s.scenes}</td><td>${fmtChars(s.chars)}</td></tr>`).join('');
+    // 分卷明细的每一行都能点：点一下只看这一卷，再点一下恢复全部
+    const vols = listVolumes(state.pack);
+    const volRows = report.seriesBreakdown.map((s) => {
+        const canFilter = vols.includes(s.name);
+        const active = canFilter && state.scope === s.name ? ' active' : '';
+        const attrs = canFilter ? ` class="sf-vol-row${active}" data-vol="${esc(s.name)}" title="只看这一卷"` : '';
+        return `<tr${attrs}><td>${esc(s.name)}</td><td>${s.arcs}</td><td>${s.scenes}</td><td>${fmtChars(s.chars)}</td></tr>`;
+    }).join('');
 
     const rangeHtml = (state.exportFrom || state.exportTo)
         ? `<div class="sf-scene-range">
@@ -602,7 +647,7 @@ function renderDetail() {
     const readonlyHtml = isForeignId(state.corpusId)
         ? `<div class="sf-readonly">
                <div class="sf-readonly-text"><b>只读</b>这本书来自 LoreCodex 的书库。可以看、可以导出到聊天记录，但改不了也删不掉。</div>
-               <button type="button" id="sf_adopt" class="menu_button sf-btn-sm sf-btn-primary">${state.corpora.some((c) => c.id === rawId(state.corpusId)) ? '重新复制一份' : '转为我的书库'}</button>
+               <button type="button" id="sf_adopt" class="menu_button sf-btn-sm sf-btn-primary">转为我的书库</button>
            </div>`
         : '';
 
@@ -612,14 +657,14 @@ function renderDetail() {
             ${readonlyHtml}
             <div class="sf-chips">${chips}</div>
             ${warnHtml}
-            <details class="sf-fold">
-                <summary>结构详情 · 分卷明细</summary>
-                <table class="sf-table">
-                    <thead><tr><th>卷</th><th>篇</th><th>幕</th><th>字数</th></tr></thead>
-                    <tbody>${volRows || '<tr><td colspan="4">未识别到分卷</td></tr>'}</tbody>
-                </table>
-            </details>
         </div>
+        <details class="sf-fold"${state.foldOpen ? ' open' : ''}>
+            <summary>结构详情 · 分卷明细</summary>
+            <table class="sf-table">
+                <thead><tr><th>卷</th><th>篇</th><th>幕</th><th>字数</th></tr></thead>
+                <tbody>${volRows || '<tr><td colspan="4">未识别到分卷</td></tr>'}</tbody>
+            </table>
+        </details>
         <div class="sf-scene-bar">
             <div class="sf-scene-search">
                 <i class="fa-solid fa-magnifying-glass"></i>
@@ -630,6 +675,20 @@ function renderDetail() {
         </div>
         <div id="sf_scenes" class="sf-scenes"></div>
     `);
+
+    $d.find('.sf-fold').on('toggle', function () {
+        state.foldOpen = this.open;
+    });
+    $d.find('.sf-vol-row').on('click', function () {
+        const vol = String($(this).data('vol') || '');
+        if (!vol) return;
+        state.scope = state.scope === vol ? '' : vol;
+        state.foldOpen = true;
+        persistSettings();
+        renderScopeSelect();
+        resetSelection();
+        renderDetail();
+    });
 
     $('#sf_adopt').on('click', adoptCurrent);
 
@@ -677,9 +736,13 @@ function renderScenes() {
         }
         shown += 1;
         const active = i === state.sceneIndex ? ' active' : '';
+        const branch = state.exportChatOk
+            ? `<button type="button" class="sf-scene-branch" data-i="${i}" title="在第 ${i} 楼新建分支"><i class="fa-solid fa-code-branch"></i></button>`
+            : '';
         parts.push(`<div class="sf-scene${active}" data-i="${i}" role="button" tabindex="0">
             <span class="sf-scene-no">${i}</span>
             <span class="sf-scene-title">${esc(s.title)}</span>
+            ${branch}
             <span class="sf-scene-meta">${fmtChars(s.chars)}</span>
         </div>`);
     });
@@ -694,6 +757,10 @@ function renderScenes() {
     $('#sf_scene_count').text(q ? `${shown} / ${list.length} 幕` : `${list.length} 幕`);
     $box.find('.sf-scene').on('click', function () {
         selectScene(Number($(this).data('i')));
+    });
+    $box.find('.sf-scene-branch').on('click', function (e) {
+        e.stopPropagation();
+        createBranchAt(Number($(this).data('i')));
     });
 }
 
@@ -741,6 +808,9 @@ function renderReader() {
     $('#sf_reader_body').text(cur ? cur.text : '点任意一幕，正文显示在这里。').toggleClass('is-empty', !cur);
     $('#sf_prev').prop('disabled', !cur || state.sceneIndex <= 0);
     $('#sf_next').prop('disabled', !cur || state.sceneIndex >= list.length - 1);
+    $('#sf_reader_branch')
+        .toggleClass('sf-hidden', !(state.exportChatOk && !!cur))
+        .attr('title', cur ? `在第 ${state.sceneIndex} 楼新建分支` : '新建分支');
     $('#sf_reader_toggle').attr('aria-expanded', open ? 'true' : 'false')
         .find('i').attr('class', open ? 'fa-solid fa-chevron-down' : 'fa-solid fa-chevron-up');
 }
@@ -896,7 +966,7 @@ function openRulesDialog() {
                         导入规则
                         <input id="sf_rules_file" type="file" accept=".json,.txt,.text" hidden />
                     </label>
-                    <button type="button" id="sf_rules_export" class="menu_button sf-btn-sm">导出</button>
+                    <button type="button" id="sf_rules_export" class="menu_button sf-btn-sm" title="把当前分章规则导出成文件">导出规则</button>
                     <button type="button" id="sf_rules_reset" class="menu_button sf-btn-sm">恢复内置</button>
                     <button type="button" id="sf_rules_close" class="menu_button sf-btn-sm">关闭</button>
                 </div>
@@ -1251,6 +1321,77 @@ async function deleteCurrent() {
 
 // ── 导出到聊天记录 ──────────────────────────────────────────────────────────
 
+/** 记下的那个导出聊天还在不在；不在了就把「新建分支」按钮收起来。 */
+async function verifyExportChat() {
+    const rec = state.exportChat;
+    // 楼层号只对当初导出那本书成立，换了书就别拿这套楼层去建分支
+    if (!rec?.fileName || !rec?.charName || rec.corpusId !== state.corpusId) {
+        state.exportChatOk = false;
+    } else {
+        try {
+            const resp = await fetch('/api/chats/get', {
+                method: 'POST',
+                headers: ctxOf().getRequestHeaders(),
+                body: JSON.stringify({ ch_name: rec.charName, file_name: rec.fileName, avatar_url: rec.avatar || '' }),
+            });
+            const data = resp.ok ? await resp.json() : null;
+            // 第一行是 header，至少两行才算这个聊天真的还在
+            state.exportChatOk = Array.isArray(data) && data.length >= 2;
+        } catch (_) {
+            state.exportChatOk = false;
+        }
+    }
+    if ($('#sf_modal').length) {
+        renderScenes();
+        renderReader();
+    }
+}
+
+/** 在「当初导出的那个聊天文件」的第 floor 楼新建分支，并跳过去。 */
+async function createBranchAt(floor) {
+    const rec = state.exportChat;
+    if (!rec?.fileName) return;
+    if (!state.exportChatOk) {
+        toast('warning', '导出过的那份聊天已经不在了，没法在它的楼层上建分支。');
+        return;
+    }
+    const ctx = ctxOf();
+    const idx = Array.isArray(ctx.characters) ? ctx.characters.findIndex((c) => c && c.avatar === rec.avatar) : -1;
+    const charName = idx >= 0 ? ctx.characters[idx].name : rec.charName;
+    if (!confirm(
+        `在第 ${floor} 楼新建分支？\n\n`
+        + `聊天文件：${rec.fileName}\n`
+        + `角色卡：${charName}\n\n`
+        + '确认后会打开那份聊天、在这一层建分支，然后跳到分支聊天。',
+    )) return;
+
+    const $btn = $('#sf_reader_branch, .sf-scene-branch');
+    $btn.prop('disabled', true);
+    try {
+        if (idx < 0) throw new Error('找不到这张角色卡，可能已经被删了');
+        // ctx 是快照，切角色卡之后要重新取一次才看得到新的 characterId / chat
+        const currentChat = () => {
+            const c = ctxOf();
+            const i = c.characterId;
+            return i === undefined || i === null || i === '' ? '' : String(c.characters?.[i]?.chat || '');
+        };
+        // 关键：认准当初导出的那个聊天文件，不能拿当前聊天凑数
+        if (String(ctx.characterId) !== String(idx)) await ctx.selectCharacterById(idx);
+        if (currentChat() !== rec.fileName) await ctx.openCharacterChat(rec.fileName);
+        if (currentChat() !== rec.fileName) throw new Error(`打不开「${rec.fileName}」，可能已经被删了`);
+        if (!ctxOf().chat?.length) throw new Error('这份聊天是空的，没法建分支');
+        const name = await ctx.executeSlashCommandsWithOptions(`/branch-create ${floor}`, { showOutput: false });
+        const branchName = String(name || '').trim();
+        if (!branchName) throw new Error('建分支失败，可能这一层已经不在了');
+        toast('success', `已新建分支：${branchName}`);
+        closeManager();
+    } catch (err) {
+        toast('error', String(err?.message || err));
+    } finally {
+        $btn.prop('disabled', false);
+    }
+}
+
 async function runExport(scope) {
     const ctx = ctxOf();
     const chid = ctx.characterId;
@@ -1273,10 +1414,14 @@ async function runExport(scope) {
         toast('warning', '这个范围内没有可导出的幕。');
         return;
     }
+    // 只有「整本书、不限卷、不限章节」才算全部幕 —— 只有这种才记下来做分支
+    const allWithText = flattenScenes(pack).filter((s) => s.text).length;
+    const isFullBook = !scope && !state.exportFrom && !state.exportTo && scenes.length === allWithText;
 
     const char = ctx.characters[chid];
     const charName = String(char.name || ctx.name2 || 'Character');
     const now = Date.now();
+    const chars = scenes.reduce((n, s) => n + (Number(s.chars) || String(s.text || '').length), 0);
     // 头部照 ST 自己的 saveChat 写：user_name/character_name 固定 'unused'，
     // chat_metadata.integrity 必须自带一个 uuid，否则 ST 载入后会生成新的并报完整性告警。
     const header = {
@@ -1293,6 +1438,24 @@ async function runExport(scope) {
         extra: {},
     }));
     const fileName = `${charName} - ${humanizedDateTime(now)}`;
+
+    // 导出前先说清楚往谁家写、写多少 —— 用户明确要这个提示
+    const bookName = currentCorpusMeta()?.config?.name || rawId(state.corpusId);
+    const scopeText = [
+        scope ? `卷：${scope}` : '',
+        state.exportFrom || state.exportTo
+            ? `章节：第 ${state.exportFrom || '1'}–${state.exportTo || '末'} 章`
+            : '',
+    ].filter(Boolean).join('\n');
+    if (!confirm(
+        '导出到聊天记录？\n\n'
+        + `当前聊天角色卡：${charName}\n`
+        + `书库：${bookName}\n`
+        + (scopeText ? `${scopeText}\n` : '')
+        + `将写入：${scenes.length} 幕 · ${fmtChars(chars)}\n`
+        + `新聊天文件：${fileName}\n\n`
+        + `会在「${charName}」名下新建这个聊天，写完自动切过去。${isFullBook ? '\n（整本导出，之后可以在幕和正文上直接新建分支）' : ''}`,
+    )) return;
 
     $('#sf_status').text(`正在写入 ${scenes.length} 层…`);
     try {
@@ -1329,6 +1492,20 @@ async function runExport(scope) {
         const done = `已导入 ${scenes.length} 幕到「${charName}」的新聊天（0–${scenes.length - 1} 楼）`;
         $('#sf_status').text(done);
         toast('success', done);
+
+        // 整本导出才记：这份聊天就是「幕 ↔ 楼层」的对照表，之后靠它建分支
+        if (isFullBook) {
+            state.exportChat = {
+                fileName,
+                charName,
+                avatar: char.avatar,
+                corpusId: state.corpusId,
+                floors: messages.length,
+                at: now,
+            };
+            persistSettings();
+            await verifyExportChat();
+        }
     } catch (err) {
         $('#sf_status').text(`导出失败：${err?.message || err}`);
         toast('error', String(err?.message || err));
