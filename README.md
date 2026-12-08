@@ -63,6 +63,28 @@ git clone https://github.com/YunZLu/SillyTavern-SceneForge
 
 > 章节范围、楼层标题都属于**导出**参数，导入只管把整本切好放进书库。
 
+## 数据库 ∥ LoreCodex 并发
+
+侧栏面板里有一个开关，就一件事：**让 LoreCodex 在向量召回还在跑的时候就开始检索**。
+
+原来这两段是串起来的——世界书加载完、向量召回算完，酒馆才调 LoreCodex 的拦截器，再等它检索一遍。
+打开这个开关后，`generation_started` 一到就把 LoreCodex 拉起来跑，酒馆待会儿真调它时直接拿结果，
+不再跑第二遍。省下的是「召回耗时」和「LoreCodex 耗时」里较短的那一段。
+
+**不会冲突**，因为两家都不往 chat 数组里塞消息：
+
+| | 写到哪里 | 读什么 |
+|---|---|---|
+| Vector Storage | `setExtensionPrompt('3_vectors', …)` | 它自己的向量库 |
+| LoreCodex | `setExtensionPrompt('lorecodex_context', …)` | `getContext().chat`（不是传进来的数组） |
+
+各写各的提示词槽位，组装提示词时两个都读得到，谁先算完都不影响。所以「谁先插入」这件事根本不存在。
+
+保底：提前那次报错、或者类型对不上（重 roll / 静默生成），就退回「酒馆来调时再跑一遍」，行为跟没开一样。
+LoreCodex 的拦截器被声明了两次（`lorecodex/` 和 `lorecodex.bak/`）时也只会跑一次。
+
+> 面板上那行小字会写「上一轮提前了 X 秒」，开着没生效（比如 LoreCodex 被停用）会直接说找不到拦截器。
+
 ## 从幕回到聊天楼层（新建分支）
 
 **整本导出**（分卷选「全部」、章节范围留空）时，插件会记住这次导出的聊天文件。只要那份聊天还在：
@@ -174,6 +196,7 @@ lib/store.js      IndexedDB 读写（自己的库 sceneforge_store_v1）
 lib/foreign.js    只读读取 LoreCodex 的书库（lorecodex_browser_store_v2）
 lib/core_utils.js 通用小工具
 lib/llm_flags.js  LLM 相关标记
+lib/parallel.js   数据库召回 ∥ LoreCodex 并发（一个开关，不碰 chat 数组）
 style.css         面板样式
 ```
 
@@ -182,9 +205,15 @@ style.css         面板样式
 - 只支持 IndexedDB 存储；LoreCodex 的 `st-files` 跨设备模式不读
 - 只导入 `.txt` / `.md` / `.epub`；世界书 `.json` 和 `.lorepack.json` 请在 LoreCodex 里导入（导完这里能看见）
 - 不做 LLM 摘要、不做角色绑定、不做检索注入——这些留在 LoreCodex
+- 「数据库 ∥ LoreCodex 并发」只调**顺序**，不改两家的检索逻辑：LoreCodex 拿到的还是召回**写入之前**的 `ctx.chat`（它本来就只读 `ctx.chat`，原生顺序下也一样），所以检索结果和没开时一致
 - 手机 / 竖屏下书库管理面板改为全屏铺满（`100dvh` + 安全区内边距），不再用桌面那种居中浮层
 
 ## 更新记录
+
+### v1.8.0
+- **新增「数据库 ∥ LoreCodex 并发」开关**：向量召回还在跑的时候就让 LoreCodex 开始检索，两段重叠。
+  两家都不往 chat 数组里塞消息（各写各的 `setExtensionPrompt` 槽位），所以谁先算完都不影响结果。
+  提前那次失败会自动退回正常调用；`lorecodex.bak` 那个重复 manifest 也只会跑一次。
 
 ### v1.7.2
 - **修复选了分卷后建分支跑到错误的楼层**：幕列表的序号原来是「筛选后列表的下标」，选了某一卷就从头数 0、1、2…，于是在第 120 章那一幕上点分支，实际是在 30 楼建的分支。现在**序号和分支楼层都按整本书算**（`buildFloorMap()` 以 `node_id` 建表），选「第四卷」看到的就是 90–119，点最后一幕就去 119 楼建分支。章节范围筛选同理。

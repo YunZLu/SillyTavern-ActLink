@@ -12,6 +12,7 @@ import * as importer from './lib/importer.js';
 import * as store from './lib/store.js';
 import * as foreign from './lib/foreign.js';
 import * as rulesLib from './lib/rules.js';
+import * as parallel from './lib/parallel.js';
 import { flattenScenes, filterByChapter, listVolumes } from './lib/scenes.js';
 
 const ctxOf = () => window.SillyTavern.getContext();
@@ -48,6 +49,8 @@ const state = {
     importRaw: '',
     importName: '',
     importFileLabel: '',
+    /** 数据库召回 ∥ LoreCodex 并发 */
+    parallelLore: false,
 };
 
 const TITLE_MODES = [
@@ -232,6 +235,14 @@ function injectDrawer() {
             </div>
             <button type="button" id="sf_open_manager" class="menu_button sf-btn">打开书库管理面板</button>
             <button type="button" id="sf_export" class="menu_button sf-btn sf-btn-primary">导出到聊天记录</button>
+            <label class="sf-par" title="向量召回还在跑的时候就让 LoreCodex 开始检索">
+                <input type="checkbox" id="sf_par" />
+                <span>
+                    <b>数据库 ∥ LoreCodex 并发</b>
+                    <i>向量召回还在跑的时候就让 LoreCodex 开始检索，两段重叠。两家各写各的提示词槽位，不碰同一个消息数组，谁先算完都不影响。</i>
+                </span>
+            </label>
+            <div id="sf_par_stat" class="sf-status"></div>
             <div class="sf-themerow">
                 <span class="sf-themelabel">皮肤</span>
                 <div class="sf-themes">
@@ -276,6 +287,51 @@ function injectDrawer() {
     });
     $('#sf_open_manager').on('click', () => openManager());
     $('#sf_export').on('click', () => runExport(state.scope));
+    $('#sf_par').prop('checked', state.parallelLore).on('change', async function () {
+        state.parallelLore = $(this).prop('checked');
+        persistSettings();
+        applyParallel();
+    });
+    applyParallel();
+    // 跑完一轮把「提前了多少」写出来，否则用户看不出这个开关到底有没有生效
+    ctxOf().eventSource?.on('generation_ended', () => {
+        const last = parallel.state.last;
+        if (!state.parallelLore || !last) return;
+        $('#sf_par_stat').text(`上一轮 LoreCodex 提前 ${(last.headMs / 1000).toFixed(2)}s 开跑（酒馆调它的时候它已经跑了这么久）`);
+    });
+}
+
+/** 一个开关：LoreCodex 和向量召回并发。开不起来就当没开，不影响聊天。 */
+function applyParallel() {
+    if (!state.parallelLore) {
+        try { parallel.setEnabled(false); } catch (_) { /* 没装成功过，无所谓 */ }
+        $('#sf_par_stat').text('');
+        return;
+    }
+    try {
+        // 不在这里拦「找不到拦截器」：LoreCodex 可能比我们加载得晚，
+        // 模块会在每次 generation_started 重新套壳，等它出现就自动接上
+        parallel.setEnabled(true);
+    } catch (err) {
+        $('#sf_par_stat').text(`开启失败：${err?.message || err}`);
+        console.warn('[SceneForge] 并发开关没开成', err);
+        return;
+    }
+    renderParStat();
+    // 面板刚打开时 LoreCodex 可能还没定义，盯一小会儿把状态行补对
+    let n = 0;
+    const timer = setInterval(() => {
+        n += 1;
+        renderParStat();
+        if (parallel.available() || n > 20) clearInterval(timer);
+    }, 500);
+}
+
+function renderParStat() {
+    if (!state.parallelLore) return;
+    $('#sf_par_stat').text(parallel.available()
+        ? '已开：LoreCodex 从「生成开始」就起跑，不等向量召回跑完。'
+        : '已开，但还没找到 LoreCodex 的拦截器（可能还在加载，或它在扩展列表里被停用了）。');
 }
 
 function loadSettings() {
@@ -290,6 +346,7 @@ function loadSettings() {
     state.exportTo = String(s.exportTo || '');
     state.readerHeight = Number(s.readerHeight) || 0;
     state.exportChat = s.exportChat && typeof s.exportChat === 'object' ? s.exportChat : null;
+    state.parallelLore = !!s.parallelLore;
     state.rules = rulesLib.mergeWithBuiltin(s.chapRules);
     applyCustomCss(state.customCss);
     applyTheme(state.theme);
@@ -307,6 +364,7 @@ function persistSettings() {
     s.exportTo = state.exportTo;
     s.readerHeight = state.readerHeight;
     s.exportChat = state.exportChat || null;
+    s.parallelLore = !!state.parallelLore;
     s.chapRules = state.rules.map((r) => ({ id: r.id, name: r.name, rule: r.rule, enable: !!r.enable, source: r.source }));
     ctx.saveSettingsDebounced();
 }
