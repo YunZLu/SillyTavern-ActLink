@@ -3,9 +3,9 @@
  *
  * 直接加载仓库里的 lib/parallel.js（data: URL，不改一个字节），
  * 外面套一个「行为等价」的假 LoreCodex 拦截器：
- *   - runLoreRetrieval：第一个 await 之前同步读 ctx.chat（真实代码 1097-1098 行）
- *   - runLoreSenseWorldbook：先 await 两次，再读 ctx.chat（真实代码 1338/1347-1348 行）
- *   - loreRagRunning 守卫：已有在飞的检索 → abort 旧的 + 清空注入 + 直接 return（1080-1087 行）
+ *   - runLoreRetrieval：第一个 await 之前同步读 ctx.chat（真实代码 1099 行）
+ *   - runLoreSenseWorldbook：先 await 两次，再读 ctx.chat（真实代码 1348/1357-1358 行）
+ *   - loreRagRunning 守卫：已有在飞的检索 → abort 旧的 + 清空注入 + 直接 return（1082-1089 行）
  *
  * 用法：node test/parallel-harness.mjs A|B|B2|C|D|E|F|G|H|I
  */
@@ -72,7 +72,7 @@ async function runLoreRetrieval(chatArg, tag) {
 }
 
 async function runLoreSense(chatArg) {
-    if (!window.SillyTavern.getContext()?.extensionSettings?.st_tree_lore?.loreSenseEnabled) return; // 真实代码 1329
+    if (!window.SillyTavern.getContext()?.extensionSettings?.st_tree_lore?.loreSenseEnabled) return; // 真实代码 1339
     await sleep(5);  // loadActiveStWorldbookEntries
     await sleep(5);  // idbGetMeta
     const c = window.SillyTavern.getContext();
@@ -258,7 +258,7 @@ async function F() {
 }
 
 // ---------- J：真实消息 vs 假消息，逐字段对比 ----------
-// 下面三个函数逐字抄自 lorecodex/extension/st-tree-lore/index.js:331-356 / 1065-1072 / 384-398
+// 下面三个函数逐字抄自 lorecodex/extension/st-tree-lore/index.js:305-400 区段（cleanMessage 333 / buildRetrievalInput 1067 / collectRecentChat 386）
 const AUTO_STRIP_TAG_RE = /<([^\s<>/"'=]*(?:think|thought|cot|reason|analy|scratchpad|monolog|inner_|plan|reflect|ooc|status|hud|panel|style|script|updatevar|tableedit|details|recall|supplement|bbi_image|source_reference|思考|思维|推理|推演|分析|构思|草稿|自检|内心|心里话|独白|幕后|状态栏|面板|变量)[^\s<>/"'=]*)(?:\s[^>]*)?>[\s\S]*?<\/\1\s*>/gi;
 
 function cleanMessage(mes, stripTags = '') {

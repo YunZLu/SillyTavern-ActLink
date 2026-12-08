@@ -53,7 +53,7 @@
 ### 1.3 LoreCodex 只认 `getContext().chat`
 
 ```js
-// lorecodex/extension/st-tree-lore/index.js:1094
+// lorecodex/extension/st-tree-lore/index.js:1099
 const msgs = Array.isArray(ctx?.chat) && ctx.chat.length ? ctx.chat : (Array.isArray(chat) ? chat : []);
 ```
 
@@ -62,12 +62,12 @@ const msgs = Array.isArray(ctx?.chat) && ctx.chat.length ? ctx.chat : (Array.isA
 
 ### 1.4 但它有两趟活，只有一趟吃得到临时消息
 
-拦截器里是 `Promise.allSettled` 并发的两件事（`index.js:1462-1465`）：
+拦截器里是 `Promise.allSettled` 并发的两件事（`index.js:1475-1478`）：
 
 | 活 | 什么时候读 `ctx.chat` | 临时消息还在吗 |
 |---|---|---|
-| `runLoreRetrieval`（翻书） | 第一个 `await` 之前（`:1097-1098`） | **在**，拿到本轮这句话 |
-| `runLoreSenseWorldbook`（世界书语义召回） | 两次 `await` 之后（`:1338`、`:1347-1348`） | **不在**，拿到上一句 |
+| `runLoreRetrieval`（翻书） | 第一个 `await` 之前（`:1099`） | **在**，拿到本轮这句话 |
+| `runLoreSenseWorldbook`（世界书语义召回） | 两次 `await` 之后（`:1348`、`:1357-1358`） | **不在**，拿到上一句 |
 
 所以开关打开时，翻书那趟是对的，世界书那趟会慢一拍。
 从 v1.8.7 起，**检测到 LoreSense 开着就整轮不提前**（`loreSenseOn()`），
@@ -133,7 +133,7 @@ try {
 
 - **`push` / 调用 / `splice` 之间没有任何 `await`。** JS 单线程，这三步在一个同步块里跑完，
   酒馆、数据库、渲染循环都没有机会插进来看到这条临时消息。
-- LoreCodex 的 `buildRetrievalInput`（`index.js:1065`）在**第一次 `await` 之前**就把
+- LoreCodex 的 `buildRetrievalInput`（`index.js:1067`）在**第一次 `await` 之前**就把
   query 算完了：
   ```js
   const lastUserMsg = (chat || []).filter(m => m && m.is_user && !m.is_system && m.mes).slice(-1)[0];
@@ -274,6 +274,6 @@ else                         → 已经用过，什么都不做
 ### 8.2 按停止之后，下一轮可能整轮没检索（§4.14）
 
 `runLoreRetrieval` 有单飞守卫：已经在跑就直接 abort 旧的 + `clearInjection` + return
-（`index.js:1080-1087`）。我们停不掉它（没取消接口），所以用户「停止 → 立刻再发」时，
+（`index.js:1082-1089`）。我们停不掉它（没取消接口），所以用户「停止 → 立刻再发」时，
 新一轮会撞上还在飞的旧检索，被守卫清空。这是 LoreCodex 自己的行为，开关关掉也一样，
 只是关掉时不会提前起跑、撞上的概率低一些。
