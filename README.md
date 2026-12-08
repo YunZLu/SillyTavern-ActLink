@@ -77,24 +77,22 @@ git clone https://github.com/YunZLu/SillyTavern-SceneForge
 
 ### 它俩原本是一前一后，我们把它改成并行
 
-数据库的 `installHostEventWaitGate_ACU` 是**替换 `eventSource.emit`** 的：
-碰上 `user_message_rendered` / `worldinfo_entries_loaded` / `generate_after_data`
-这几个事件，它先 `await` 派发监听器、再 `await wait()` 在里面做召回，
+数据库把 `eventSource.emit` **替换掉了**：碰上 `user_message_rendered` 这类事件，
+它先 `await` 派发监听器、再 `await wait()` 在里面做召回，
 **整个 emit 的 promise 要等召回做完才 resolve**，而酒馆 `await` 的正是这个 promise。
 
-这几个事件全都发生在 `runGenerationInterceptors`（`public/script.js:4505`）**之前**。
+这几个事件全都发生在 `runGenerationInterceptors`（`public/script.js:4505`）**之前**，
 所以不干预的话顺序是：
 
 ```
-点发送 → GENERATION_STARTED → 用户消息渲染【数据库召回，卡住】 → 世界书加载【数据库，卡住】
-      → 酒馆调拦截器【LoreCodex 检索】 → 组装提示词 → 请求 → 回复 → 【数据库填表】
+点发送 → GENERATION_STARTED → 用户消息渲染【数据库召回，卡住】
+      → 酒馆调拦截器【LoreCodex 检索】 → 组装提示词 → 请求 → 回复
 ```
 
-**并行的做法**：既然数据库卡的是 emit，那就在它开始卡的那一瞬间**替 LoreCodex 先跑**。
-`recallBegin('user_message_rendered')` 里调 `startLoreEarly()`，
-等酒馆真的轮到拦截器时，`attempt()` 直接 await 那个已经在跑的 promise，不会跑第二遍。
+**做法**（回到最早 `lib/parallel.js` 那个思路）：用户消息一渲染完，
+就先把 LoreCodex 拉起来跑；酒馆待会儿真调它时直接等这一次的结果，不再跑第二遍。
 
-敢提前调用是因为看了 LoreCodex 的源码：
+敢提前调是因为看了它的源码：
 
 ```js
 globalThis.loreCodexGenerateInterceptor = async function (chat, _contextSize, _abort, type) {
@@ -104,17 +102,18 @@ globalThis.loreCodexGenerateInterceptor = async function (chat, _contextSize, _a
 ```
 
 - `_contextSize` / `_abort` 是下划线参数，**它根本没用**；
-- `runLoreRetrieval` 里读的是 `getContext().chat`，**不是传进来的 chat**
-  （源码注释写了原因：传进来那份已经套过正则、拼过附件，和用户原话不一致）。
+- `runLoreRetrieval` 读的是 `getContext().chat`，**不是传进来的 chat**
+  （源码注释写了原因：传进来那份已套过正则、拼过附件）。
 
-所以提前调用和酒馆后来调用，输入完全一样，结果也一样。
+**为什么挂在 `user_message_rendered` 而不是 `generation_started`**：
+酒馆是先发 `GENERATION_STARTED`、再把用户这句话写进 `chat` 的
+（实测两者差 500~800ms）。挂在 `generation_started` 上会让 LoreCodex 拿着**上一句**
+去检索。挂在渲染之后，`chat` 里已经有这一句了，输入才对。
 
-实测（召回 2.5s、检索 1.5s）：检索在召回开始前 10ms 就起跑，**重叠 1544ms**，
-总耗时从 4.0s 降到 2.6s。
+**保底**：提前那次失败 / 类型对不上（`quiet`、swipe）→ 老老实实调用原函数，
+行为跟没开一样，不会把这一轮搞坏。
 
-> 早期版本这里有个「数据库 ∥ LoreCodex 并发」开关，那是按 Vector Storage 设计的；
-> 换成龙血玄黄·数据库之后它对不上号，已经删掉。v1.9.2 还一度写过
-> 「并行不可能」——那句是错的，见 v1.9.3。
+实测（召回 2.5s、检索 1.5s）：检索在召回开始前 4ms 起跑，**重叠 1601ms**。
 
 **同一个拦截器在一轮里被调用多次时只跑一次。** 按「这一轮的 chat 数组 + 拦截器」去重，
 第二遍直接复用第一遍的结果。常见起因是装了两个同名的扩展目录（`lorecodex/` 和
@@ -138,7 +137,8 @@ globalThis.loreCodexGenerateInterceptor = async function (chat, _contextSize, _a
 - **失败 · 检索出错**：红点 + 一句短语（全文在悬停 title 和控制台里）
 - **已停止 / 已跳过 / 未参与**：灰掉
 
-**两家都收工后再留 2 秒就消失**，把屏幕还回去。填表不接管，由数据库自己弹气泡。
+**两家都收工后再留 2 秒就消失**，把屏幕还回去。
+两家的**通知气泡都不接管**（见下面「提示消息：不接管」），它们该弹照弹。
 
 > 以前浮层是「真有一家跑起来才出现」，所以数据库那段召回是黑屏；
 > 后来又误把 `generate_after_data`（请求发出**之前**就发的）当成结束信号，
@@ -199,34 +199,17 @@ globalThis.loreCodexGenerateInterceptor = async function (chat, _contextSize, _a
 > 数据库的填表也没有对外停止接口，已经发出的请求会在后台自己跑完，结果写进自己的地方就没人看了。
 > 对用户来说结果是一样的：消息不发、下一轮从头再来。
 
-### 弹窗
+### 提示消息：不接管
 
-两家弹窗的实现完全不一样，处理方式也不一样：
+**两家的通知气泡都原样保留，SceneForge 一律不碰。**
 
-| 来源 | 它用什么弹 | 怎么处理 |
-| --- | --- | --- |
-| LoreCodex | 酒馆的 `toastr` | 生成期间直接拦掉（`LoreCodex 检索失败: …`、`树检索`），转成浮层红点 |
-| 龙血玄黄·数据库 | **它自己的通知气泡**（`showToastr_ACU`，不走 toastr） | 用它自己的开关：`features.set('silentModeEnabled', true)` |
+之前几版试过接管：LoreCodex 用 toastr 好拦，但龙血玄黄·数据库用的是它自己的通知中心
+（`showToastr_ACU`，不走 toastr），只能去动它设置里的「静默模式」。
+那个开关是**全有或全无**的，而且存在它自己的 profile 里 —— 换配置档、重装、换隔离码就掉回
+`false`，弹窗又回来了；改成每轮动态开关又要反复写它的设置。坑太多，v1.9.4 整块拆掉了。
 
-数据库那个开关就是它设置里的「静默模式」，打开后它的所有通知直接丢弃。
-SceneForge 面板里有个 **「接管数据库的通知气泡」** 勾选框，勾上等于替你管它——改的是它的设置，不改它代码。
-
-**只接管生成之前那一段**：
-
-```
-点发送   → 打开静默模式   ← 召回的气泡不再压住浮层
-两家收工 → 关掉静默模式   ← 把提示还给数据库，填表的气泡照常弹
-```
-
-这个勾是**策略**，不是镜像：默认勾上；它自己把这个开关关掉（换配置档、重装、
-换隔离码都会掉回默认的关）时，下一次加载会重新按住。不想要就取消勾选，之后完全不碰它。
-
-注意生成前那一段的报错气泡也会被吞掉（静默模式是全有或全无），
-数据库失败时浮层只标红点，具体原因要去它的面板里看（鼠标停在红点那一行有提示）。
-
-**别的 toast 照常弹**——酒馆自己的报错该看见还得看见。
-
-另外 LoreCodex 自己有一个 `lorecodex-progress` 进度条，浮层出来时会一起藏掉。
+现在：**它弹它的，我们只在浮层上显示进度。** 想安静就把数据库自己的「静默模式」打开，
+那是它的设置，跟我们无关。
 
 ### 关于「消息回到输入框」
 
@@ -350,7 +333,7 @@ lib/store.js      IndexedDB 读写（自己的库 sceneforge_store_v1）
 lib/foreign.js    只读读取 LoreCodex 的书库（lorecodex_browser_store_v2）
 lib/core_utils.js 通用小工具
 lib/llm_flags.js  LLM 相关标记
-lib/progress.js   数据库 / LoreCodex 的进度浮层、失败重试、弹窗接管
+lib/progress.js   进度浮层 + 让 LoreCodex 和数据库召回并行
 style.css         面板样式
 ```
 
@@ -360,10 +343,23 @@ style.css         面板样式
 - 只导入 `.txt` / `.md` / `.epub`；世界书 `.json` 和 `.lorepack.json` 请在 LoreCodex 里导入（导完这里能看见）
 - 不做 LLM 摘要、不做角色绑定、不做检索注入——这些留在 LoreCodex
 - 数据库（龙血玄黄·数据库）的状态只能靠它公开的 API 推断：**没有「当前在跑哪一段」的接口**，所以阶段名来自性能 span，粒度粗；它内部失败但没留下 `success:false` 的 span 时，这边看不出来
-- 数据库的静默模式是**全有或全无**：生成前那一段连报错气泡也一起没了，失败只在浮层标红点，原因得去它面板看（收工后会自动关掉，填表的气泡不受影响）
 - 手机 / 竖屏下书库管理面板改为全屏铺满（`100dvh` + 安全区内边距），不再用桌面那种居中浮层
 
 ## 更新记录
+
+### v1.9.4
+- **回到最早的 `lib/parallel.js` 思路，砍掉所有接管**。v1.9.1~v1.9.3 一路加进来的
+  「数据库静默模式」「LoreCodex toastr 拦截」全部拆掉 —— 两家的通知气泡原样保留，
+  SceneForge 只显示进度，不碰它们的设置
+- **并行改回「用户消息一渲染就把 LoreCodex 拉起来跑」**，和 `0d8224e` 那版一样简单。
+  但触发点从 `generation_started` 挪到 `user_message_rendered`：实测酒馆是先发
+  `GENERATION_STARTED`、再把用户这句话写进 `chat` 的（差 500~800ms），
+  挂在 `generation_started` 上会让 LoreCodex 拿**上一句**去检索
+- **修「浮层一直出现但不更新」**：包壳只在启动时做一次，别家扩展后来把
+  `window.loreCodexGenerateInterceptor` / `eventSource.emit` 重新赋值，我们的壳就丢了，
+  于是那两格永远停在「准备中 / 等待」。现在**每秒补一次壳**（幂等），
+  心跳里也包了 try/catch，绝不会因为一次异常把刷新停掉
+- 面板去掉「接管数据库的通知气泡」勾选框，状态行只报告两家在不在
 
 ### v1.9.3
 - **浮层「只显示一两秒」是 bug，已修**：`onEnded` 同时挂在了 `generate_after_data` 上，

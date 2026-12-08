@@ -248,13 +248,6 @@ function injectDrawer() {
             </div>
             <button type="button" id="sf_open_manager" class="menu_button sf-btn">打开书库管理面板</button>
             <button type="button" id="sf_export" class="menu_button sf-btn sf-btn-primary">导出到聊天记录</button>
-            <label class="sf-par" title="打开数据库插件自己的「静默模式」，它的通知气泡改由本浮层显示">
-                <input type="checkbox" id="sf_acu_silent" />
-                <span>
-                    <b>接管数据库的通知气泡</b>
-                    <i>勾上 = 生成前打开数据库自己的「静默模式」，让它的召回气泡给浮层让位；两家收工后自动关掉，填表的气泡照常弹。它被关掉（换配置档、重装）会重新按住；取消勾选就完全不管它。</i>
-                </span>
-            </label>
             <div id="sf_pair_stat" class="sf-status"></div>
             <div class="sf-themerow">
                 <span class="sf-themelabel">皮肤</span>
@@ -301,12 +294,6 @@ function injectDrawer() {
     $('#sf_open_manager').on('click', () => openManager());
     $('#sf_export').on('click', () => runExport(state.scope));
     progress.install();
-    $('#sf_acu_silent').prop('checked', progress.silentPolicy()).on('change', function () {
-        const want = $(this).prop('checked');
-        const ok = progress.setAcuSilent(want);
-        if (!ok) { $(this).prop('checked', !want); }
-        renderPairStat();
-    });
     renderPairStat();
     // 两家可能比我们加载得晚，先盯一会儿把状态行补对
     let parTick = 0;
@@ -320,21 +307,52 @@ function injectDrawer() {
 }
 
 /**
- * 进度浮层是常驻的，这一行只报告「两家在不在」+ 静默开关的状态。
- * 找不到就在状态行点名，不影响生成。
+ * 这一行只报告「两家在不在」。找不到就点名，不影响生成。
+ * 提示消息一律不接管 —— 两家的气泡都原样保留。
  */
 function renderPairStat() {
+    restoreAcuSilentOnce();
     const has = progress.available();
     const miss = [];
     if (!has.db) miss.push('数据库（龙血玄黄·数据库）');
     if (!has.lore) miss.push('LoreCodex');
-    const policy = progress.silentPolicy();
-    // 别拿 acuSilent() 判断：那个开关是每轮动态开关的（生成前开、收工后关），
-    // 收工后它一定是关的，用它做显示会一直在两种文案之间跳。
-    const base = policy
-        ? '数据库的通知气泡由浮层接管：生成前静音，两家收工后还给它（填表照常弹）。'
-        : '数据库的通知气泡照常弹（这个勾去掉了，气泡归它自己管）。';
+    const base = '生成时 LoreCodex 会和数据库的召回同时跑；两家的通知气泡都不接管，原样保留。';
     $('#sf_pair_stat').text(miss.length ? `${base} 没找到：${miss.join('、')}` : base);
+}
+
+/**
+ * 一次性迁移：v1.9.1~v1.9.3 接管过数据库的「静默模式」，把它打开过。
+ * 这一版不接管了，所以升级后替用户**关回去一次**，之后再也不碰。
+ *
+ * 判据：设置里没有 acuSilentMigrated 这个标记。如果 acuSilent 明确是 false，
+ * 说明当时用户自己关掉了接管，那就不动它。
+ */
+let acuMigrateT0 = 0;
+function restoreAcuSilentOnce() {
+    const settings = ctxOf().extensionSettings;
+    if (!settings[MODULE_KEY]) settings[MODULE_KEY] = {};
+    const s = settings[MODULE_KEY];
+    if (s.acuSilentMigrated) return;
+    const A = window.AutoCardUpdaterAPI;
+    if (!A?.features?.set) return; // 数据库还没加载，下次轮询再来
+    if (!acuMigrateT0) acuMigrateT0 = Date.now();
+    let on = false;
+    try { on = !!A.features.getAll?.().silentModeEnabled; } catch (_) { /* 忽略 */ }
+    if (s.acuSilent !== false && on) {
+        try {
+            A.features.set('silentModeEnabled', false);
+            console.info('[SceneForge] 已把数据库的「静默模式」关回去：这一版不再接管通知气泡');
+        } catch (_) { /* 忽略 */ }
+        s.acuSilentMigrated = true;
+        persistSettings();
+        return;
+    }
+    // 数据库的设置在它自己那边异步加载，刚启动时读到的是默认值 false。
+    // 多等几秒再定论，免得「没看见就当作没有」，然后它加载完又把 true 顶回来。
+    if (Date.now() - acuMigrateT0 > 8000) {
+        s.acuSilentMigrated = true;
+        persistSettings();
+    }
 }
 
 function loadSettings() {
