@@ -23,7 +23,7 @@ import { flattenScenes, filterByChapter, listVolumes, sceneLabel, sceneText } fr
 const ctxOf = () => window.SillyTavern.getContext();
 
 /** 版本号：改这里要同时改 manifest.json，test/meta-harness.mjs 会对不上就报错。 */
-const VERSION = '2.3.6';
+const VERSION = '2.3.7';
 /** 面板上显示的品牌：主名 + 副名（副名只说明它联动谁，不写"剧情"两个字）。 */
 const BRAND = '分幕联动';
 const BRAND_SUB = 'LoreCodex × 数据库';
@@ -613,14 +613,26 @@ function runDockSkip() {
 }
 
 function runDockStop() {
+    // 先看一眼停之前谁还在跑 —— 停完就查不到了（浮板已经收了）
+    const snap = dock.snapshot();
+    const dbStillBusy = !!snap?.open
+        && (snap.items.db.status === 'running' || snap.items.db.status === 'idle');
     dock.stop();
+    // 浮板一收就把它藏起来的那张数据库任务气泡还回去。以前这一步要等
+    // generation_ended 才做，于是「浮板没了 → 过一会儿气泡才冒出来」，
+    // 看起来像是停止把气泡弄出来的，其实是它一直在跑、只是刚被放出来。
+    dockSources?.stop();
     try {
-        // 酒馆的停止：abort 掉请求 + 发 generation_stopped
-        // → 数据库那边收到就取消向量等待门，我们这边收到就把拦截器壳放行
+        // 酒馆的停止：abort 掉它自己的请求 + 发 generation_stopped
+        // → 数据库收到就去取消向量等待门，我们这边收到就把拦截器壳放行
         ctxOf().stopGeneration?.();
     } catch (err) {
         console.warn('[ActLink] 停止生成失败', err);
     }
+    // 说清楚一句：正文一定不会发，但数据库那一趟我们停不掉（它没有取消入口，
+    // 跑在自己的闭包里，用的也是自己的请求控制器）。不说的话，用户看到气泡还在转
+    // 会以为停止没生效。
+    if (dbStillBusy) toast('info', '已停止，正文不会发给 AI。数据库那一趟停不掉（它没有取消入口），还在收尾');
 }
 
 function setupDock() {
@@ -663,6 +675,8 @@ function setupDock() {
     es.on('generation_ended', onDockEnded);
     es.on('generation_stopped', () => {
         quietDepth = 0;
+        // 酒馆的停止键（不是浮板那个）也要把它藏起来的气泡还回去
+        dockSources?.stop();
         dock.stop();
     });
     es.on('chat_id_changed', () => {
