@@ -393,7 +393,7 @@ globalThis.toastr = {
     warning(msg) { if (/LoreCodex/i.test(String(msg))) lc.toasts.push(String(msg)); },
 };
 
-const lc = { calls: 0, toasts: [], failPlan: [], log: [] };
+const lc = { calls: 0, toasts: [], failPlan: [], log: [], onCall: null, silent: false };
 
 /** 假 LoreCodex：按 failPlan 决定这一趟成不成；失败时跟真的一样自己 catch + toastr */
 async function fakeInterceptor(chatArg, _cs, _abort, type) {
@@ -402,11 +402,18 @@ async function fakeInterceptor(chatArg, _cs, _abort, type) {
     const n = lc.calls;
     const shouldFail = lc.failPlan[n - 1] === 'fail';
     lc.log.push({ n, phase: 'enter' });
+    if (lc.onCall) lc.onCall();
     await sleep(5);
     if (shouldFail) {
         prompt.lorecodex_context = { value: '' };
         globalThis.toastr.warning(`LoreCodex 检索失败: 模拟第 ${n} 次失败`);
         lc.log.push({ n, phase: 'fail' });
+        return;
+    }
+    // 静默超时那一路：跟真的一样，只把槽位清空，一句提示都不留
+    if (lc.silent) {
+        prompt.lorecodex_context = { value: '' };
+        lc.log.push({ n, phase: 'silent' });
         return;
     }
     prompt.lorecodex_context = { value: `LORE(第${n}次)` };
@@ -426,6 +433,7 @@ function resetLore() {
     prompt = {};
     ctx.extensionPrompts = prompt;
     lc.calls = 0; lc.toasts.length = 0; lc.log.length = 0; lc.failPlan = [];
+    lc.onCall = null; lc.silent = false;
     state.last = null;
     emitter.events?.clear?.();
 }
@@ -593,6 +601,72 @@ test('B 壳内重试', 'B9 壳收到 wait（只重试数据库）→ 不重跑 l
     const r = await turn;
     eq(r.promptValue, 'LORE(第1次)', 'lore 结果保持第一趟');
     eq(asked, 2, '只多问一次');
+});
+
+// =====================================================================
+
+test('B 壳内重试', 'B10 跑满 90 秒、槽位被静默清空 → 记成失败（它自己不报错）', async () => {
+    resetLore();
+    const real = globalThis.performance;
+    let clock = 0;
+    globalThis.performance = { now: () => clock };
+    lc.onCall = () => { clock += 90000; };  // 这一趟"跑了 90 秒"
+    lc.silent = true;                        // 不 toastr，只把槽位清空
+    try {
+        const events = [];
+        const off = onEvent((e) => events.push(e));
+        let decided = 0;
+        setDecider(async () => { decided += 1; return 'skip'; });
+        setEnabled(true);
+        const r = await sendTurn({ text: '慢的一轮' });
+        off();
+
+        eq(r.promptValue, '', '槽位是空的');
+        const first = events.find((e) => e.kind === 'lore-first');
+        ok(!!first, '应该报一次首趟结果');
+        eq(first.ok, false, '跑满 90 秒且槽位空 → 必须记成失败');
+        ok(/90 秒/.test(String(first.err || '')), `失败原因要说清是 90 秒：${first.err}`);
+        eq(decided, 1, '应该问一句要不要重试');
+    } finally {
+        globalThis.performance = real;
+    }
+});
+
+test('B 壳内重试', 'B11 跑满 90 秒但槽位有东西 → 算成功，不误判', async () => {
+    resetLore();
+    const real = globalThis.performance;
+    let clock = 0;
+    globalThis.performance = { now: () => clock };
+    lc.onCall = () => { clock += 90000; };
+    try {
+        const events = [];
+        const off = onEvent((e) => events.push(e));
+        setDecider(async () => 'continue');
+        setEnabled(true);
+        const r = await sendTurn({ text: '慢但成了' });
+        off();
+
+        eq(r.promptValue, 'LORE(第1次)', '槽位有内容');
+        const first = events.find((e) => e.kind === 'lore-first');
+        eq(first.ok, true, '槽位有东西就不该判失败');
+    } finally {
+        globalThis.performance = real;
+    }
+});
+
+test('B 壳内重试', 'B12 秒回但没检索到东西（槽位空）→ 不能误判成超时', async () => {
+    resetLore();
+    lc.silent = true;  // 正常返回，只是"没命中"
+    const events = [];
+    const off = onEvent((e) => events.push(e));
+    setDecider(async () => 'continue');
+    setEnabled(true);
+    const r = await sendTurn({ text: '没命中' });
+    off();
+
+    eq(r.promptValue, '', '槽位是空的');
+    const first = events.find((e) => e.kind === 'lore-first');
+    eq(first.ok, true, '没命中 ≠ 超时，跑得快就当成功');
 });
 
 // =====================================================================

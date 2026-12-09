@@ -104,6 +104,15 @@
 所以壳里旁听了 `toastr.warning`，只认带 `LoreCodex` 前缀的那句，其它原样放行。
 「槽位是空的」不能当失败判据：没命中、被停用、没输入也都是空的。
 
+**但它还有一条不吭声的失败路**：它给整趟检索设了 90 秒硬上限（`RETRIEVAL_TIMEOUT_MS = 90000`，
+`index.js:1078`），到点 abort 自己，然后在 `runTreeRetrieval` 的 catch 里
+`if (signal?.aborted) { clear(); return; }` —— **不 toastr、不抛错、预览区也不更新**，
+只把提示位清空。慢模型 + agent 模式很容易撞上：那一轮静默没有典籍，用户只看到「角色好像失忆了」。
+所以壳里补了一条判据：**跑够 88 秒（留 2 秒余量）+ 槽位是空的**，就记成失败并写明原因
+（`lib/parallel.js` 的 `silentTimeout`）。跑得快的空槽位仍然算成功 —— 那是「没命中」。
+另外 `llm_stream.js` 的 `idleMs = 90000` 是**空闲**超时（90 秒没收到一个字节），
+流式持续吐字不会被它掐断；只有整趟检索的 90 秒预算是硬的。
+
 ### 数据库：看它自己的气泡 + 酒馆事件
 
 它没有对外接口（整个包里只有两个 `ACU_*` 全局），进度只画在自己的通知气泡里：
@@ -215,9 +224,9 @@ lore 被标成「已跳过」，不该跟着重跑），`parallel.js` 收到 `'w
 ## 7. 测试
 
 ```bash
-node test/dock-harness.mjs        # 全部 26 条
+node test/dock-harness.mjs        # 全部 29 条
 node test/dock-harness.mjs A      # 只跑状态机（A1–A17）
-node test/dock-harness.mjs B      # 只跑壳内重试（B1–B9）
+node test/dock-harness.mjs B      # 只跑壳内重试（B1–B12）
 
 node test/db-retry-harness.mjs    # 9 条：数据库重试派发什么、什么情况下拒绝
 node test/parallel-harness.mjs    # 20 条：并发本身，不许回归
@@ -226,7 +235,8 @@ node test/meta-harness.mjs        # 7 条：manifest 和 index.js 的版本号/�
 
 - A 组：纯状态机，用假时钟把「亮灭时机 / 按钮语义 / 倒计时 / 幂等 / 重跑期间不放行」一条条跑一遍，不碰 DOM
 - B 组：假酒馆 + 假 LoreCodex（失败时跟真的一样自己 `catch` + `toastr.warning`），
-  验证「停下来 → 重试 → 结果赶在提示词被读走之前写回槽位」
+  验证「停下来 → 重试 → 结果赶在提示词被读走之前写回槽位」；B10–B12 用假时钟把
+  「跑满 90 秒且槽位空 = 超时」「跑满但槽位有东西 = 成功」「秒回且槽位空 = 没命中」三件事分开验
 - D 组：假 eventSource 只记「派发了什么」，验证两个事件的顺序/参数、synthetic 标记的立与放、
   以及各种拒绝分支（最后一楼不是用户消息 / 空消息 / 它自己中止 / 它没响应 / 向量召回 / 并发重入）
 - M 组：没有逻辑，纯防手滑——版本号在 `manifest.json` 和 `index.js` 各写一份，品牌名散在标题和 toast 里，

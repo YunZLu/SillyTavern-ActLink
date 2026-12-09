@@ -254,25 +254,22 @@ function injectDrawer() {
             </div>
             <button type="button" id="sf_open_manager" class="menu_button sf-btn">打开书库管理面板</button>
             <button type="button" id="sf_export" class="menu_button sf-btn sf-btn-primary">导出到聊天记录</button>
-            <label class="sf-par" title="数据库召回还在跑的时候就让 LoreCodex 开始检索">
-                <input type="checkbox" id="sf_par" />
-                <span>
-                    <b>数据库 ∥ LoreCodex 并发</b>
-                    <i>数据库召回还在跑的时候就让 LoreCodex 开始检索，两段重叠。两家各写各的提示词槽位，不碰同一个消息数组，谁先算完都不影响。</i>
-                </span>
-            </label>
-            <div id="sf_par_stat" class="sf-status"></div>
-            <label class="sf-par sf-par-sub" title="浮板上出现失败时，倒计时到点自动重试失败的那一项">
-                <input type="checkbox" id="sf_auto_retry" />
-                <span>
-                    <b>失败后自动重试</b>
-                    <i>两个插件都跑完、且有失败时，倒计时到点自动重试失败的那一项（成功的结果保持不动）。重试会再花一次 API 费用，默认关。</i>
-                </span>
-            </label>
-            <div class="sf-par-delay">
-                <span>倒计时</span>
-                <input id="sf_auto_delay" class="text_pole" type="number" min="1" max="30" step="1" />
-                <span>秒（1–30）</span>
+            <div class="sf-card">
+                <div class="sf-card-head">执行</div>
+                <label class="sf-swrow" title="数据库召回还在跑的时候就让 LoreCodex 开始检索，两段重叠。两家各写各的提示词槽位，不碰同一个消息数组，谁先算完都不影响。">
+                    <span class="sf-swlabel">数据库 ∥ LoreCodex 并发</span>
+                    <input type="checkbox" id="sf_par" class="sf-switch" />
+                </label>
+                <div id="sf_par_stat" class="sf-swhint"></div>
+                <label class="sf-swrow" title="两个插件都跑完、且有失败时，倒计时到点自动重试失败的那一项（成功的结果保持不动）。重试会再花一次 API 费用，默认关。">
+                    <span class="sf-swlabel">失败后自动重试</span>
+                    <input type="checkbox" id="sf_auto_retry" class="sf-switch" />
+                </label>
+                <div id="sf_delay_row" class="sf-swrow sf-swrow-sub">
+                    <span class="sf-swlabel">倒计时</span>
+                    <input id="sf_auto_delay" class="text_pole sf-swdelay" type="number" min="1" max="30" step="1" />
+                    <span class="sf-swunit">秒</span>
+                </div>
             </div>
             <div class="sf-themerow">
                 <span class="sf-themelabel">皮肤</span>
@@ -326,6 +323,7 @@ function injectDrawer() {
     applyParallel();
     $('#sf_auto_retry').prop('checked', state.autoRetry).on('change', function () {
         state.autoRetry = $(this).prop('checked');
+        syncDelayRow();
         persistSettings();
         applyDockAuto();
     });
@@ -335,18 +333,24 @@ function injectDrawer() {
         persistSettings();
         applyDockAuto();
     });
+    syncDelayRow();
     applyDockAuto();
     // 跑完一轮把「提前了多少」写出来，否则用户看不出这个开关到底有没有生效
     ctxOf().eventSource?.on('generation_ended', () => {
         const last = parallel.state.last;
         if (!state.parallelLore || !last) return;
         if (last.skipped === 'loresense') {
-            $('#sf_par_stat').text('世界书召回（LoreSense）开着，本轮等消息进 chat 再起跑：它读消息比临时消息活得晚，提前会拿上一句检索。剧情推进那一段因此错开。');
+            $('#sf_par_stat').text('本轮等消息进 chat 才起跑：LoreSense 开着，提前会拿上一句检索。');
             return;
         }
-        const how = last.via === 'early' ? '消息入 chat 之前' : '消息入 chat 之后';
-        $('#sf_par_stat').text(`上一轮 LoreCodex 在${how}提前 ${(last.headMs / 1000).toFixed(2)}s 开跑（酒馆调它的时候它已经跑了这么久）`);
+        const how = last.via === 'early' ? '消息入 chat 前' : '消息入 chat 后';
+        $('#sf_par_stat').text(`上一轮在${how}提前 ${(last.headMs / 1000).toFixed(2)}s 开跑。`);
     });
+}
+
+/** 倒计时只在自动重试开着的时候才有意义，关着就整行压暗、点不动 */
+function syncDelayRow() {
+    $('#sf_delay_row').toggleClass('is-off', !state.autoRetry);
 }
 
 /** 一个开关：LoreCodex 和向量召回并发。开不起来就当没开，不影响聊天。 */
@@ -378,8 +382,8 @@ function applyParallel() {
 function renderParStat() {
     if (!state.parallelLore) return;
     $('#sf_par_stat').text(parallel.available()
-        ? '已开：LoreCodex 从「生成开始」就起跑，不等数据库召回跑完。'
-        : '已开，但还没找到 LoreCodex 的拦截器（可能还在加载，或它在扩展列表里被停用了）。');
+        ? '从「生成开始」就起跑，不等数据库召回。'
+        : '还没找到 LoreCodex 的拦截器（可能还在加载，或被停用了）。');
 }
 
 // ── 浮板：并发执行状态条 ────────────────────────────────────────────────────
@@ -709,6 +713,13 @@ function renderTitleModes() {
 
 // ── 书库管理面板 ────────────────────────────────────────────────────────────
 
+/**
+ * 弹窗右上角的关闭按钮：只画一个 ×。
+ * 以前是颗写着「关闭 / 取消」的按钮，在导入弹窗里被撑成 76×38，比标题还抢眼。
+ */
+const X_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.3 4.3l7.4 7.4M11.7 4.3l-7.4 7.4"/></svg>';
+const closeBtn = (id, label = '关闭') => `<button type="button" id="${id}" class="sf-x-btn" title="${label}" aria-label="${label}">${X_ICON}</button>`;
+
 function closeManager() {
     $('#sf_modal').remove();
     $('body').removeClass('sf-modal-open');
@@ -728,8 +739,8 @@ function openManager() {
                     </label>
                     <button type="button" id="sf_refresh" class="menu_button sf-btn-sm">刷新</button>
                     <button type="button" id="sf_delete" class="menu_button sf-btn-sm sf-btn-danger">删除当前书库</button>
-                    <button type="button" id="sf_close" class="menu_button sf-btn-sm sf-close-btn">关闭</button>
                 </div>
+                ${closeBtn('sf_close')}
             </div>
             <div class="sf-book-bar">
                 <select id="sf_book_select" class="text_pole" title="选择书库"></select>
@@ -1280,9 +1291,7 @@ function openImportDialog() {
         <div class="sf-modal-box sf-imp-box">
             <div class="sf-modal-head">
                 <b>导入新书库</b>
-                <div class="sf-modal-actions sf-actions-single">
-                    <button type="button" id="sf_imp_cancel" class="menu_button sf-btn-sm">取消</button>
-                </div>
+                ${closeBtn('sf_imp_cancel', '取消导入')}
             </div>
             <div class="sf-imp-body">
                 <div class="sf-imp-file">${esc(state.importFileLabel)}</div>
@@ -1346,8 +1355,8 @@ function openRulesDialog() {
                     </label>
                     <button type="button" id="sf_rules_export" class="menu_button sf-btn-sm" title="把当前分章规则导出成文件">导出规则</button>
                     <button type="button" id="sf_rules_reset" class="menu_button sf-btn-sm">恢复内置</button>
-                    <button type="button" id="sf_rules_close" class="menu_button sf-btn-sm">关闭</button>
                 </div>
+                ${closeBtn('sf_rules_close')}
             </div>
             <div class="sf-imp-body sf-rules-body">
                 <div id="sf_rules_list" class="sf-rules-list"></div>
@@ -1493,14 +1502,14 @@ function openCustomThemeDialog() {
         <div class="sf-modal-box sf-imp-box sf-theme-box">
             <div class="sf-modal-head">
                 <b>自定义皮肤 CSS</b>
-                <div class="sf-modal-actions">
+                <div class="sf-modal-actions sf-actions-two">
                     <label class="menu_button sf-btn-sm" title="读一个 .css 文件进来">
                         导入 .css
                         <input id="sf_theme_file" type="file" accept=".css,.txt,.text" hidden />
                     </label>
                     <button type="button" id="sf_theme_tpl" class="menu_button sf-btn-sm">填模板</button>
-                    <button type="button" id="sf_theme_close" class="menu_button sf-btn-sm">关闭</button>
                 </div>
+                ${closeBtn('sf_theme_close')}
             </div>
             <div class="sf-imp-body">
                 <textarea id="sf_theme_css" class="sf-theme-css" spellcheck="false" placeholder="在这里写 CSS…"></textarea>
