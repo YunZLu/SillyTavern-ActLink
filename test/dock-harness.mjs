@@ -520,17 +520,55 @@ test('A 状态机', 'A24 自动重试次数用完 → 改成自动跳过；手�
     d.settle();
     eq(d.snapshot().autoQuotaLeft, 0, '配额用完');
     eq(d.snapshot().countdownKind, 'timeout', '不再自动重试，改成自动跳过');
+    // 关键：手动重试从来不看这个数
+    eq(d.snapshot().items.lore.canRetry, true, '配额用完，手动重试照样能点');
+    eq(d.snapshot().canRetryAny, true, '标题那颗也一样');
     clock.advance(3100);
     eq(d.tick(), '', '30 秒没到，不跳');
     clock.advance(27000);
     eq(d.tick(), 'auto-skip', '30 秒后自动跳过');
 
-    // 关键：手动重试从来不看这个数
-    eq(d.snapshot().items.lore.canRetry, true, '配额用完，手动重试照样能点');
-    eq(d.snapshot().canRetryAny, true, '标题那颗也一样');
+    // 手动重试不消耗自动配额（单开一轮验，别搅乱上面的时序）
+    const d2 = createDock({ now: clock.now });
+    d2.begin('normal', { retryable: { db: false, lore: true }, items: { db: 'hidden' } });
+    d2.setAuto(true, 3);
+    d2.setRetryMax(1);
+    d2.run('lore');
+    d2.done('lore', { ok: false, err: '失败' });
+    d2.settle();
+    d2.retry();                                   // 手动点
+    eq(d2.snapshot().autoRetries, 0, '手动重试不吃自动配额');
+    d2.done('lore', { ok: false, err: '又失败', force: true, ms: 1000 });
+    d2.settle();
+    eq(d2.snapshot().countdownKind, 'auto', '配额还在，自动重试照样能用');
+});
+
+test('A 状态机', 'A25 数据库还在跑的时候点「重试」→ 不能把这一轮挂死', async () => {
+    const clock = makeClock();
+    const d = createDock({ now: clock.now });
+    d.begin('normal', { retryable: { db: false, lore: true } });
+    d.run('db');
+    d.run('lore');
+    d.done('lore', { ok: false, err: '撞 90 秒' });   // lore 先失败，数据库还在跑
+    eq(d.snapshot().phase, 'running', '还没到「等用户决定」');
+
+    // 这时候点重试没有意义：壳根本没在问，'retry' 递不进去，没人会去重跑 lore
+    eq(d.snapshot().items.lore.canRetry, false, '这一轮还没跑完，重试按钮该置灰');
+    eq(d.snapshot().items.lore.retryWaiting, true, '要能说清是「还得等等」而不是「不能重试」');
+    eq(d.snapshot().canRetryAny, false, '标题那颗也一样');
+
+    // 就算硬点（老版本就是亮的），也不能把状态改坏：以前会把 lore 标成 running 并
+    // 置上 retryInFlight，然后谁都不跑它 —— 数据库跑完后壳挂在「等重跑结束」上永远等
+    eq(d.retry().length, 0, '没有待决定的事，retry 应该什么都不做');
+    eq(d.state.items.lore.status, 'failed', '不能被改成 running（那样就没人跑了）');
+    eq(d.state.retryInFlight, false, '不能置上重跑标记');
+
+    // 数据库跑完之后才轮到用户决定
+    d.done('db', { ok: true });
+    eq(d.settle(), 'deciding', '都跑完了才问用户');
+    eq(d.snapshot().items.lore.canRetry, true, '这时候重试才有意义');
     d.retry();
     eq(d.snapshot().items.lore.status, 'running', '点了就真的重跑');
-    eq(d.snapshot().autoRetries, 2, '手动重试不消耗自动配额');
 });
 
 // =====================================================================
