@@ -23,7 +23,7 @@ import { flattenScenes, filterByChapter, listVolumes, sceneLabel, sceneText } fr
 const ctxOf = () => window.SillyTavern.getContext();
 
 /** 版本号：改这里要同时改 manifest.json，test/meta-harness.mjs 会对不上就报错。 */
-const VERSION = '2.3.2';
+const VERSION = '2.3.3';
 /** 面板上显示的品牌：主名 + 副名（副名只说明它联动谁，不写"剧情"两个字）。 */
 const BRAND = '分幕联动';
 const BRAND_SUB = 'LoreCodex × 数据库';
@@ -558,6 +558,10 @@ function onDockEnded() {
     if (quietDepth > 0) { quietDepth -= 1; return; }
     if (!dock.isOpen()) {
         dockSources?.stop();
+        // 浮板早就收起来了 = 这一轮彻底结束。这时候 LoreCodex 那趟要是还在跑，
+        // 它就是个没人要的孤儿（兜底放行 / 被跳过留下的），会一直占着主线程，
+        // 用户看到的就是「并发跑完，页面卡一阵才缓过来」。掐掉它。
+        if (parallel.cancelOrphan()) console.debug('[ActLink] 这一轮结束后仍有一趟 LoreCodex 在跑，已掐掉');
         return;
     }
     const snap = dock.snapshot();

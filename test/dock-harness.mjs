@@ -436,7 +436,11 @@ const ctx = {
     stopGeneration: () => {},
 };
 globalThis.window = { SillyTavern: { getContext: () => ctx } };
-globalThis.document = { getElementById: (id) => (id === 'send_textarea' ? { value: textarea } : null) };
+globalThis.document = {
+    getElementById: (id) => (id === 'send_textarea' ? { value: textarea } : null),
+    // 默认什么都找不到 = 没有 LoreCodex 进度条 = 没有在飞的检索（cancelInFlight 会跳过）
+    querySelector: () => null,
+};
 globalThis.toastr = {
     warning(msg) { if (/LoreCodex/i.test(String(msg))) lc.toasts.push(String(msg)); },
 };
@@ -798,6 +802,43 @@ test('B 壳内重试', 'B15 提前那一发永远不结束 → 100 秒兜底放�
         eq(r.promptValue, '', '本轮没有典籍注入');
     } finally {
         globalThis.setTimeout = realSetTimeout;
+    }
+});
+
+test('B 壳内重试', 'B16 按停止 → 让 LoreCodex 自己掐掉还在飞的那一趟', async () => {
+    resetLore();
+    // 有进度条 = 翻书那趟还在跑
+    document.querySelector = () => ({});
+    lc.hang = true;
+    try {
+        setDecider(async () => 'stop');
+        setEnabled(true);
+        const turn = sendTurn({ text: '跑一半就停' });
+        await sleep(20);
+        eq(lc.calls, 1, '先正常起跑一趟');
+        await emitter.emit('generation_stopped');
+        await turn;
+        // 停止时多调一次 orig，借它自己的 loreRagRunning 守卫去 abort
+        eq(lc.calls, 2, '停止时要补一次调用，让它自己收手');
+    } finally {
+        delete document.querySelector;
+        globalThis.document.querySelector = () => null;
+    }
+});
+
+test('B 壳内重试', 'B17 没有进度条时不要乱掐（会白起一趟新检索）', async () => {
+    resetLore();
+    lc.hang = true;
+    try {
+        setDecider(async () => 'stop');
+        setEnabled(true);
+        const turn = sendTurn({ text: '跑一半就停' });
+        await sleep(20);
+        await emitter.emit('generation_stopped');
+        await turn;
+        eq(lc.calls, 1, '找不到进度条就别动它');
+    } finally {
+        globalThis.document.querySelector = () => null;
     }
 });
 
