@@ -23,7 +23,7 @@ import { flattenScenes, filterByChapter, listVolumes, sceneLabel, sceneText } fr
 const ctxOf = () => window.SillyTavern.getContext();
 
 /** 版本号：改这里要同时改 manifest.json，test/meta-harness.mjs 会对不上就报错。 */
-const VERSION = '2.3.10';
+const VERSION = '2.3.11';
 /** 面板上显示的品牌：主名 + 副名（副名只说明它联动谁，不写"剧情"两个字）。 */
 const BRAND = '分幕联动';
 const BRAND_SUB = 'LoreCodex × 数据库';
@@ -74,6 +74,8 @@ const state = {
     /** 有插件失败时自动重试（默认关：重试要花 API 钱） */
     autoRetry: false,
     autoRetryDelay: 3,
+    /** lorecodex 连续失败几次就收手。手动重试和自动重试共用这个数 */
+    retryMax: 2,
 };
 
 const TITLE_MODES = [
@@ -331,6 +333,11 @@ function injectDrawer() {
                         <input id="sf_auto_delay" class="text_pole sf-swdelay" type="number" min="1" max="30" step="1" />
                         <span class="sf-swunit">秒</span>
                     </div>
+                    <div id="sf_retrymax_row" class="sf-swrow sf-swrow-sub" title="倒计时自动重试最多跑几次，跑完就不再自动重试（改成等 30 秒自动跳过）。手动点浮板上的「重试」不受这个数限制，想点几次点几次。">
+                        <span class="sf-swlabel">自动重试次数</span>
+                        <input id="sf_retry_max" class="text_pole sf-swdelay" type="number" min="1" max="10" step="1" />
+                        <span class="sf-swunit">次</span>
+                    </div>
                 </div>
             </div>
             <div class="sf-themerow">
@@ -377,8 +384,17 @@ function injectDrawer() {
         persistSettings();
         applyDockAuto();
     });
+    // 自动重试次数：只约束倒计时那条路，手动点「重试」不受限制
+    $('#sf_retry_max').val(state.retryMax).on('change input', function () {
+        const n = Number($(this).val());
+        state.retryMax = Number.isFinite(n) ? Math.min(10, Math.max(1, Math.round(n))) : 2;
+        $(this).val(state.retryMax);
+        persistSettings();
+        applyRetryMax();
+    });
     syncDelayRow();
     applyDockAuto();
+    applyRetryMax();
     // 跑完一轮把「提前了多少」写出来，否则用户看不出这个开关到底有没有生效
     ctxOf().eventSource?.on('generation_ended', () => {
         const last = parallel.state.last;
@@ -392,9 +408,11 @@ function injectDrawer() {
     });
 }
 
-/** 倒计时只在自动重试开着的时候才有意义，关着就整行压暗、点不动 */
+/** 倒计时 / 自动重试次数只在自动重试开着的时候才有意义，关着就整行压暗、点不动 */
 function syncDelayRow() {
-    $('#sf_delay_row').toggleClass('is-off', !state.autoRetry);
+    const off = !state.autoRetry;
+    $('#sf_delay_row').toggleClass('is-off', off);
+    $('#sf_retrymax_row').toggleClass('is-off', off);
 }
 
 /** 一个开关：LoreCodex 和向量召回并发。开不起来就当没开，不影响聊天。 */
@@ -460,6 +478,12 @@ function joinNote(a, b) {
 function applyDockAuto() {
     if (!dockReady) return;
     dock.setAuto(state.autoRetry, state.autoRetryDelay);
+}
+
+/** 把「自动重试次数」推给浮板。手动重试不受它限制，所以壳那边不需要知道这个数 */
+function applyRetryMax() {
+    if (!dockReady) return;
+    try { dock.setRetryMax(state.retryMax); } catch (_) { /* 忽略 */ }
 }
 
 /** LoreCodex 的生命周期（壳里报的，只有它知道成没成） */
@@ -668,6 +692,8 @@ function setupDock() {
 
     parallel.onEvent(onLoreLifecycle);
     parallel.setDecider(decideForDock);
+    // 面板是先注入、浮板后建的，所以这里再推一次「重试次数」
+    applyRetryMax();
     try {
         // 只观察模式：并发开关关着也把壳套上，浮板才有 LoreCodex 那一行
         parallel.setObserve(true);
@@ -737,6 +763,9 @@ function loadSettings() {
     state.autoRetryDelay = Number.isFinite(Number(s.autoRetryDelay)) && Number(s.autoRetryDelay) >= 1
         ? Math.min(30, Math.round(Number(s.autoRetryDelay)))
         : 3;
+    state.retryMax = Number.isFinite(Number(s.retryMax)) && Number(s.retryMax) >= 1
+        ? Math.min(10, Math.round(Number(s.retryMax)))
+        : 2;
     state.rules = rulesLib.mergeWithBuiltin(s.chapRules);
     applyCustomCss(state.customCss);
     applyTheme(state.theme);
@@ -759,6 +788,7 @@ function persistSettings() {
     s.parallelLore = !!state.parallelLore;
     s.autoRetry = !!state.autoRetry;
     s.autoRetryDelay = state.autoRetryDelay;
+    s.retryMax = state.retryMax;
     s.chapRules = state.rules.map((r) => ({ id: r.id, name: r.name, rule: r.rule, enable: !!r.enable, source: r.source }));
     ctx.saveSettingsDebounced();
 }

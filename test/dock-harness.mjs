@@ -483,6 +483,56 @@ test('A 状态机', 'A23 重跑又失败：done 必须放下「等重跑」那�
     eq(await p2, 'skip', '跳过之后必须放行');
 });
 
+test('A 状态机', 'A24 自动重试次数用完 → 改成自动跳过；手动重试仍然不限次数', async () => {
+    const clock = makeClock();
+    const d = createDock({ now: clock.now, closeDelay: 3000, decideTimeout: 30 });
+    eq(d.setRetryMax(1), 1, '设为 1 次');
+    eq(d.setRetryMax(99), 10, '上限夹到 10');
+    eq(d.setRetryMax(0), 1, '下限夹到 1');
+    eq(d.setRetryMax('abc'), 2, '脏数据回默认 2');
+    eq(d.setRetryMax(2), 2, '正常值');
+
+    d.begin('normal', { retryable: { db: false, lore: true }, items: { db: 'hidden' } });
+    d.setAuto(true, 3);
+    d.run('lore');
+    d.done('lore', { ok: false, err: '撞 90 秒' });
+    d.settle();
+
+    // 第 1 次自动重试：配额还在，倒计时是「自动重试」
+    eq(d.snapshot().countdownKind, 'auto', '第 1 次还能自动重试');
+    eq(d.snapshot().autoQuotaLeft, 2, '还剩 2 次配额');
+    clock.advance(3100);
+    eq(d.tick(), 'auto-retry', '到点自动重试');
+    eq(d.snapshot().autoRetries, 1, '自动重试计数 +1');
+
+    // 第 2 次：配额还有 1
+    d.retry();                      // 浮板自己发起的，跟用户点的是一个入口
+    d.done('lore', { ok: false, err: '又撞 90 秒', force: true, ms: 90000 });
+    d.settle();
+    eq(d.snapshot().countdownKind, 'auto', '第 2 次还能自动重试');
+    clock.advance(3100);
+    eq(d.tick(), 'auto-retry', '第 2 次自动重试');
+    eq(d.snapshot().autoRetries, 2, '用了 2 次');
+
+    // 第 3 次：配额用完 → 不再自动重试，改成 30 秒后自动跳过
+    d.retry();
+    d.done('lore', { ok: false, err: '第三次还是失败', force: true, ms: 90000 });
+    d.settle();
+    eq(d.snapshot().autoQuotaLeft, 0, '配额用完');
+    eq(d.snapshot().countdownKind, 'timeout', '不再自动重试，改成自动跳过');
+    clock.advance(3100);
+    eq(d.tick(), '', '30 秒没到，不跳');
+    clock.advance(27000);
+    eq(d.tick(), 'auto-skip', '30 秒后自动跳过');
+
+    // 关键：手动重试从来不看这个数
+    eq(d.snapshot().items.lore.canRetry, true, '配额用完，手动重试照样能点');
+    eq(d.snapshot().canRetryAny, true, '标题那颗也一样');
+    d.retry();
+    eq(d.snapshot().items.lore.status, 'running', '点了就真的重跑');
+    eq(d.snapshot().autoRetries, 2, '手动重试不消耗自动配额');
+});
+
 // =====================================================================
 // B. 壳里的重试：停下来等 → 重试 → 结果赶在提示词被读走之前写回
 // =====================================================================
@@ -671,16 +721,34 @@ test('B 壳内重试', 'B5 成功的一轮不会多问，也不会多跑', async
     eq(decided, 1, '成功也要问一句（数据库可能失败了），但只问一次');
 });
 
-test('B 壳内重试', 'B6 连输两次就收手，不会无限重试', async () => {
+test('B 壳内重试', 'B6 手动重试不限次数：用户一直点就一直跑（只留一道防跑飞的保险）', async () => {
     resetLore();
-    lc.failPlan = ['fail', 'fail', 'fail', 'fail'];
+    lc.failPlan = ['fail', 'fail', 'fail', 'fail', 'fail'];
     let decided = 0;
-    setDecider(async () => { decided += 1; return 'retry'; });
+    // 用户连点 4 次重试，第 5 次改点跳过
+    setDecider(async () => { decided += 1; return decided <= 4 ? 'retry' : 'skip'; });
     setEnabled(true);
     const r = await sendTurn();
-    eq(lc.calls, 3, '第一趟 + 最多两次重试');
-    eq(decided, 3, '问了三轮');
+    eq(lc.calls, 5, '第一趟 + 4 次重跑');
+    eq(decided, 5, '问了 5 轮');
     eq(r.promptValue, '', '最终还是没有注入');
+});
+
+test('B 壳内重试', 'B6b 自动重试的配额由浮板管：壳不看次数，只认「还回不回 retry」', async () => {
+    resetLore();
+    lc.failPlan = ['fail', 'fail', 'fail'];
+    let decided = 0;
+    // 模拟浮板：配额 1 次，用完就回 skip（这就是 dock-state 的 autoRetries 干的事）
+    let quota = 1;
+    setDecider(async () => {
+        decided += 1;
+        if (quota > 0) { quota -= 1; return 'retry'; }
+        return 'skip';
+    });
+    setEnabled(true);
+    const r = await sendTurn();
+    eq(lc.calls, 2, '第一趟 + 1 次自动重跑');
+    eq(r.promptValue, '', '还是没有注入');
 });
 
 test('B 壳内重试', 'B7 只观察模式：并发开关关着也能套壳、也能报事件', async () => {

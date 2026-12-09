@@ -201,7 +201,6 @@ async function dataUrl(url) {
 
 const sf = await import(await dataUrl(new URL('../lib/parallel.js', import.meta.url)));
 const { setEnabled, state, available } = sf;
-
 // ---------- 断言 + 用例框架 ----------
 const results = [];
 class Fail extends Error {}
