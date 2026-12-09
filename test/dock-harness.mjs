@@ -389,6 +389,23 @@ test('A 状态机', 'A19 先判成功、后到的权威结论说失败 → 只�
     eq(d.snapshot().items.lore.status, 'failed', '失败不能被 force 改成成功');
 });
 
+test('A 状态机', 'A20 已经开始收起时，后到的权威失败要把浮板拉回「等用户决定」', async () => {
+    const clock = makeClock();
+    const d = createDock({ now: clock.now });
+    openBoth(d, clock);
+    d.done('db', { ok: true });
+    clock.advance(60000);
+    // 提前那一发自己结束了，看着是成功 → 浮板开始收起
+    eq(d.done('lore', { ok: true, ms: 60000 }), false, '这不是改写，done 应该返回 false');
+    eq(d.settle(), 'closing', '两项都好了 → 准备收起');
+    // 壳进拦截器才认出这是静默超时 → 改判
+    const flipped = d.done('lore', { ok: false, err: '撞 90 秒', force: true });
+    eq(flipped, true, 'force 改写要让外面知道');
+    eq(d.settle(flipped), 'deciding', '必须拉回来，否则用户连重试都点不到');
+    eq(d.snapshot().phase, 'deciding', 'phase 要回到 deciding');
+    eq(d.snapshot().countdown > 0, true, '要重新起倒计时');
+});
+
 // =====================================================================
 // B. 壳里的重试：停下来等 → 重试 → 结果赶在提示词被读走之前写回// =====================================================================
 const KEY = 'loreCodexGenerateInterceptor';
@@ -424,7 +441,7 @@ globalThis.toastr = {
     warning(msg) { if (/LoreCodex/i.test(String(msg))) lc.toasts.push(String(msg)); },
 };
 
-const lc = { calls: 0, toasts: [], failPlan: [], log: [], onCall: null, silent: false };
+const lc = { calls: 0, toasts: [], failPlan: [], log: [], onCall: null, silent: false, hang: false };
 
 /** 假 LoreCodex：按 failPlan 决定这一趟成不成；失败时跟真的一样自己 catch + toastr */
 async function fakeInterceptor(chatArg, _cs, _abort, type) {
@@ -434,6 +451,9 @@ async function fakeInterceptor(chatArg, _cs, _abort, type) {
     const shouldFail = lc.failPlan[n - 1] === 'fail';
     lc.log.push({ n, phase: 'enter' });
     if (lc.onCall) lc.onCall();
+    // 模拟「拦截器永远不 resolve」：LoreCodex 的 Promise.allSettled 里有 LoreSense
+    // 那一趟没有超时，卡住就是这种表现
+    if (lc.hang) { lc.log.push({ n, phase: 'hang' }); await new Promise(() => {}); }
     await sleep(5);
     if (shouldFail) {
         prompt.lorecodex_context = { value: '' };
@@ -464,7 +484,7 @@ function resetLore() {
     prompt = {};
     ctx.extensionPrompts = prompt;
     lc.calls = 0; lc.toasts.length = 0; lc.log.length = 0; lc.failPlan = [];
-    lc.onCall = null; lc.silent = false;
+    lc.onCall = null; lc.silent = false; lc.hang = false;
     state.last = null;
     emitter.events?.clear?.();
 }
@@ -754,6 +774,30 @@ test('B 壳内重试', 'B14 数据库慢把「起跑到拦截器」拖过 88 秒
     } finally {
         globalThis.performance = real;
         emitter.removeListener('user_message_rendered', slowDb);
+    }
+});
+
+test('B 壳内重试', 'B15 提前那一发永远不结束 → 100 秒兜底放行，不能把整轮拖死', async () => {
+    resetLore();
+    const realSetTimeout = globalThis.setTimeout;
+    // 只把「100 秒的兜底定时器」加速成立刻触发，别的定时器一律不动
+    globalThis.setTimeout = (fn, ms, ...a) => realSetTimeout(fn, ms >= 100000 ? 0 : ms, ...a);
+    lc.hang = true;
+    try {
+        const events = [];
+        const off = onEvent((e) => events.push(e));
+        setDecider(async () => 'skip');
+        setEnabled(true);
+        const r = await sendTurn({ text: '卡死的检索' });
+        off();
+
+        const first = events.find((e) => e.kind === 'lore-first');
+        ok(!!first, '兜底也要报一次结果，不能一声不响');
+        eq(first.ok, false, '卡住就是失败');
+        ok(/100 秒/.test(String(first.err || '')), `原因要说清是兜底：${first.err}`);
+        eq(r.promptValue, '', '本轮没有典籍注入');
+    } finally {
+        globalThis.setTimeout = realSetTimeout;
     }
 });
 
