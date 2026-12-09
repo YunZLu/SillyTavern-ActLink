@@ -23,7 +23,7 @@ import { flattenScenes, filterByChapter, listVolumes, sceneLabel, sceneText } fr
 const ctxOf = () => window.SillyTavern.getContext();
 
 /** 版本号：改这里要同时改 manifest.json，test/meta-harness.mjs 会对不上就报错。 */
-const VERSION = '2.3.7';
+const VERSION = '2.3.8';
 /** 面板上显示的品牌：主名 + 副名（副名只说明它联动谁，不写"剧情"两个字）。 */
 const BRAND = '分幕联动';
 const BRAND_SUB = 'LoreCodex × 数据库';
@@ -1802,7 +1802,8 @@ function afterRulesChanged() {
 const CUSTOM_CSS_TEMPLATE = `/* 只写 CSS。选择器用 body[data-sf-theme="custom"] 限定，
    就不会影响酒馆本身。下面这些变量改完即时生效。 */
 body[data-sf-theme="custom"] {
-    --sf-bg: #0e1116;
+    /* 留一点透明度：面板底下有 backdrop-filter，写死不透明色等于把毛玻璃关掉 */
+    --sf-bg: rgba(14, 17, 22, 0.74);
     --sf-fg: #e6edf3;
     --sf-line: rgba(255, 255, 255, 0.12);
     --sf-surface: rgba(255, 255, 255, 0.06);
@@ -1813,6 +1814,10 @@ body[data-sf-theme="custom"] {
     --sf-danger: #ff6b6b;
     --sf-warn: #f0b429;
     --sf-ok: #4ade80;
+    /* 浮板上那三个按钮（重试 / 跳过 / 停止） */
+    --sf-btn-retry: #6ee7ff;
+    --sf-btn-skip: #f0b429;
+    --sf-btn-stop: #ff6b6b;
     --sf-radius: 12px;
 }
 `;

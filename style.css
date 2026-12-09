@@ -4,7 +4,10 @@
  */
 
 :root {
-    --sf-bg: var(--SmartThemeBlurTintColor, #1e1e1e);
+    /* 必须半透明 —— 底下那层 backdrop-filter 才有东西可以糊。写死成不透明色
+       等于把毛玻璃关掉（命名主题以前就是这么写的，所以只有「跟随酒馆」有玻璃感）。
+       酒馆自己的 --SmartThemeBlurTintColor 本来就是半透明的，直接沿用。 */
+    --sf-bg: var(--SmartThemeBlurTintColor, rgba(24, 26, 32, 0.72));
     --sf-fg: var(--SmartThemeBodyColor, #e8e8e8);
     --sf-line: var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.16));
     --sf-surface: rgba(127, 127, 127, 0.10);
@@ -15,9 +18,15 @@
     --sf-accent-fg: #ffffff;
     --sf-danger: var(--SmartThemeEmColor, #e05555);
     --sf-warn: #d99a2b;
-    /* 「跳过」那个按钮的色。默认就是琥珀，但 paper 主题得换（见下面那个覆盖） */
-    --sf-skip: var(--sf-warn);
     --sf-ok: #2e9e5b;
+    /* 三个按钮的色（重试 / 跳过 / 停止）。
+       不直接吃 --sf-accent / --sf-danger：那两个是酒馆主题给的（引号色 / 斜体色），
+       可以是任何颜色，三个凑在一起经常既不协调、又在玻璃底上糊成一片。
+       这里用一组自己挑的语义色，再跟 --sf-fg 混一下 —— 暗色主题自动提亮、
+       亮色主题自动压暗，同一组色在深浅底上都够对比，也不刺眼。 */
+    --sf-btn-retry: #5b8fd6;
+    --sf-btn-skip: #d99a2b;
+    --sf-btn-stop: #d9544a;
     --sf-radius: 12px;
     --sf-radius-sm: 8px;
     --sf-shadow: 0 18px 60px rgba(0, 0, 0, 0.45);
@@ -27,12 +36,17 @@
 @supports (color: color-mix(in srgb, red 10%, transparent)) {
     :root {
         --sf-accent-soft: color-mix(in srgb, var(--sf-accent) 18%, transparent);
+        /* 混 22% 前景色：暗底（前景是浅色）→ 提亮；亮底（前景是深色）→ 压暗。
+           比例别再往上加 —— 混多了会褪成一片灰，三个颜色就分不出来了。 */
+        --sf-btn-retry: color-mix(in srgb, #2f7ae5 78%, var(--sf-fg));
+        --sf-btn-skip: color-mix(in srgb, #e09a12 78%, var(--sf-fg));
+        --sf-btn-stop: color-mix(in srgb, #e04a3c 78%, var(--sf-fg));
     }
 }
 
 /* ── 主题 ───────────────────────────────────────────────────────────────── */
 body[data-sf-theme="ink"] {
-    --sf-bg: #14161d;
+    --sf-bg: rgba(20, 22, 29, 0.72);
     --sf-fg: #e7eaf2;
     --sf-line: rgba(255, 255, 255, 0.10);
     --sf-surface: rgba(255, 255, 255, 0.055);
@@ -43,10 +57,13 @@ body[data-sf-theme="ink"] {
     --sf-accent-fg: #0b1020;
     --sf-shadow: 0 20px 60px rgba(0, 0, 0, 0.62);
     --sf-overlay: rgba(6, 8, 14, 0.68);
+    --sf-btn-retry: #6f9bff;
+    --sf-btn-skip: #d9a03a;
+    --sf-btn-stop: #e05555;
 }
 
 body[data-sf-theme="paper"] {
-    --sf-bg: #faf7f1;
+    --sf-bg: rgba(250, 247, 241, 0.80);
     --sf-fg: #2c2720;
     --sf-line: rgba(60, 48, 32, 0.16);
     --sf-surface: rgba(120, 96, 60, 0.07);
@@ -57,16 +74,16 @@ body[data-sf-theme="paper"] {
     --sf-accent-fg: #fffaf3;
     --sf-danger: #b3402f;
     --sf-warn: #a8701a;
-    /* paper 的主色是棕橙 #b0703a，琥珀 #a8701a 跟它几乎分不出来 —— 两个按钮会变成
-       一个颜色。这个主题里「跳过」改用青灰，跟主色、危险色（砖红）都拉得开 */
-    --sf-skip: #3f6b7a;
     --sf-ok: #3f7a4a;
     --sf-shadow: 0 18px 50px rgba(70, 52, 28, 0.22);
     --sf-overlay: rgba(48, 38, 24, 0.42);
+    --sf-btn-retry: #2f6fbf;
+    --sf-btn-skip: #8a6a00;
+    --sf-btn-stop: #b3402f;
 }
 
 body[data-sf-theme="celadon"] {
-    --sf-bg: #101b1d;
+    --sf-bg: rgba(16, 27, 29, 0.72);
     --sf-fg: #dcebe7;
     --sf-line: rgba(126, 214, 198, 0.16);
     --sf-surface: rgba(126, 214, 198, 0.07);
@@ -77,10 +94,13 @@ body[data-sf-theme="celadon"] {
     --sf-accent-fg: #06201b;
     --sf-shadow: 0 20px 60px rgba(0, 0, 0, 0.58);
     --sf-overlay: rgba(5, 14, 15, 0.66);
+    --sf-btn-retry: #4fc0a8;
+    --sf-btn-skip: #d9a03a;
+    --sf-btn-stop: #e06a5f;
 }
 
 body[data-sf-theme="sakura"] {
-    --sf-bg: #1b1418;
+    --sf-bg: rgba(27, 20, 24, 0.74);
     --sf-fg: #f3e8ee;
     --sf-line: rgba(255, 176, 208, 0.16);
     --sf-surface: rgba(255, 176, 208, 0.07);
@@ -91,6 +111,9 @@ body[data-sf-theme="sakura"] {
     --sf-accent-fg: #2a0d18;
     --sf-shadow: 0 20px 60px rgba(0, 0, 0, 0.6);
     --sf-overlay: rgba(16, 8, 12, 0.66);
+    --sf-btn-retry: #e881a6;
+    --sf-btn-skip: #d9a03a;
+    --sf-btn-stop: #d1453c;
 }
 
 /* ── 侧栏面板 ───────────────────────────────────────────────────────────── */
@@ -2799,11 +2822,26 @@ body.sf-dlg-open {
     font-size: 0.86em;
     line-height: 1.35;
     pointer-events: auto;
-    backdrop-filter: blur(6px);
+    /* 毛玻璃：模糊 + 轻微提饱和，压住底下的聊天文字又不糊成一团灰。
+       加 -webkit- 前缀 —— iOS / Safari 上少了它就没有效果。 */
+    backdrop-filter: blur(14px) saturate(1.15);
+    -webkit-backdrop-filter: blur(14px) saturate(1.15);
 }
 
 .sf-dock[hidden] {
     display: none !important;
+}
+
+/* ── 毛玻璃的配套件 ───────────────────────────────────────────────────────
+ * --sf-bg 现在是半透明的，凡是铺了它当底的面板都必须再糊一层 ——
+ * 否则底下的内容清晰可见，看着不像玻璃，像忘了上色（尤其 .sf-vol-head 是
+ * 吸顶的，不糊的话下面的幕行会直接穿过标题飘上来）。
+ * .sf-modal-box / .sf-busy / .sf-scene-bar / .sf-dock 各自已经写过，这里补剩下的。 */
+.sf-busy-box,
+.sf-vol-head,
+.sf-reader-pane {
+    backdrop-filter: blur(12px) saturate(1.1);
+    -webkit-backdrop-filter: blur(12px) saturate(1.1);
 }
 
 .sf-dock-head {
@@ -2920,24 +2958,24 @@ body.sf-dlg-open {
     display: none !important;
 }
 
-/* 重试 = 主色（把这一项再跑一遍，是「推进」）。行内那个「重试」也算同一个动作，
+/* 重试 = 蓝（把这一项再跑一遍，是「推进」）。行内那个「重试」也算同一个动作，
    所以用同一个颜色 —— 不然同一个词两副面孔，用户还得猜它们是不是一回事。 */
 .sf-dock-act[data-act="retry"],
 .sf-dock-retry {
-    color: var(--sf-accent);
-    border-color: color-mix(in srgb, var(--sf-accent) 55%, transparent);
+    color: var(--sf-btn-retry);
+    border-color: color-mix(in srgb, var(--sf-btn-retry) 55%, transparent);
 }
 
 /* 跳过 = 琥珀（本轮不要了，但不是出错，所以不用红） */
 .sf-dock-act[data-act="skip"] {
-    color: var(--sf-skip);
-    border-color: color-mix(in srgb, var(--sf-skip) 55%, transparent);
+    color: var(--sf-btn-skip);
+    border-color: color-mix(in srgb, var(--sf-btn-skip) 55%, transparent);
 }
 
-/* 停止 = 危险色 */
+/* 停止 = 砖红 */
 .sf-dock-stop {
-    color: var(--sf-danger);
-    border-color: color-mix(in srgb, var(--sf-danger) 55%, transparent);
+    color: var(--sf-btn-stop);
+    border-color: color-mix(in srgb, var(--sf-btn-stop) 55%, transparent);
 }
 
 /* 悬停只加底色，不动边框色 —— 否则三个按钮一悬停就都变成同一个颜色，
