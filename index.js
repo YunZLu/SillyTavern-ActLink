@@ -23,7 +23,7 @@ import { flattenScenes, filterByChapter, listVolumes, sceneLabel, sceneText } fr
 const ctxOf = () => window.SillyTavern.getContext();
 
 /** 版本号：改这里要同时改 manifest.json，test/meta-harness.mjs 会对不上就报错。 */
-const VERSION = '2.3.9';
+const VERSION = '2.3.10';
 /** 面板上显示的品牌：主名 + 副名（副名只说明它联动谁，不写"剧情"两个字）。 */
 const BRAND = '分幕联动';
 const BRAND_SUB = 'LoreCodex × 数据库';
@@ -484,10 +484,19 @@ function onLoreLifecycle(ev) {
             // 壳里的第一趟出结果了 —— 这时浮板才知道要不要停下来问用户。
             // force：提前那发自己结束时看不出静默超时（它不抛错、不 toastr），
             // 只有这里能把它从「完成」改判成「失败」。
-            dock.done('lore', { ok: ev.ok, err: ev.err, force: true });
+            // ms：用壳量到的真实耗时收尾，别让浮板的秒表接着数下去。
+            dock.done('lore', { ok: ev.ok, err: ev.err, force: true, ms: ev.ms });
             break;
         case 'lore-retry':
             dock.run('lore', `第 ${ev.attempt + 1} 次尝试`);
+            break;
+        case 'lore-retry-ok':
+        case 'lore-retry-fail':
+            // 重跑这一趟的结论。**必须报**：浮板在「用户点了重试」之后一直把这一行
+            // 当成执行中（retryInFlight），只有 done 才会放开那道闸门。以前这两个
+            // 事件没人接，于是重试又失败时浮板那一行永远在计时、壳永远卡在
+            // 「等重跑结束」上，酒馆也跟着转在那里。
+            dock.done('lore', { ok: ev.kind === 'lore-retry-ok', err: ev.err, force: true, ms: ev.ms });
             break;
         case 'lore-exit':
             if (ev.stopped) dock.skipItem('lore');

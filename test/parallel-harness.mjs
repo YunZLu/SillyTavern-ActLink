@@ -89,9 +89,22 @@ const lc = {
     hang: false,
     /** 挂个假进度条，让 cancelInFlight 认得出来 */
     progressBar: false,
+    /** 撞它自己的上限：不抛错、不 toastr，只把注入位清空（真代码 1113-1136） */
+    silent: false,
+    /** 检索那一趟结束前调一下，用来把假时钟推过 90 秒 */
+    onRetrieval: null,
 };
 const lastUser = (msgs) => (msgs || []).filter((m) => m && m.is_user && !m.is_system && m.mes).slice(-1)[0];
 const lastUserMes = (msgs) => lastUser(msgs)?.mes || '';
+
+/**
+ * 真 LoreCodex 写的是 extensionPrompts['lorecodex_context']（PROMPT_TAG，index.js:61），
+ * 假货也照写 —— 否则「撞上限 vs 没命中」就分不出来（两者都是槽位空）。
+ */
+function setSlot(v) {
+    if (!ctx.extensionPrompts) ctx.extensionPrompts = {};
+    ctx.extensionPrompts.lorecodex_context = { value: String(v || '') };
+}
 
 async function runLoreRetrieval(chatArg, tag) {
     // 真实代码：getSettings() 同步 → ctx.chat 同步 → buildRetrievalInput 同步（都在第一个 await 之前）
@@ -104,6 +117,7 @@ async function runLoreRetrieval(chatArg, tag) {
         try { lc.activeAbort?.abort(); } catch { /* ignore */ }
         lc.aborts++;
         lc.injected = '';
+        setSlot('');
         lc.log.push({ t: rel(), fn: 'retrieval', phase: 'guard:abort-stale+clear', tag });
         return;
     }
@@ -119,7 +133,16 @@ async function runLoreRetrieval(chatArg, tag) {
         }
         await sleep(300); // 模拟网络检索
         if (ctrl.signal.aborted) { lc.injected = ''; lc.log.push({ t: rel(), fn: 'retrieval', phase: 'aborted', tag }); return; }
+        if (lc.onRetrieval) lc.onRetrieval();
+        if (lc.silent) {
+            // 撞上限那一路：清空注入位，一声不响地正常返回
+            lc.injected = '';
+            setSlot('');
+            lc.log.push({ t: rel(), fn: 'retrieval', phase: 'silent-timeout', tag });
+            return;
+        }
         lc.injected = `LORE(${hit?.mes || ''})`;
+        setSlot(lc.injected);
         lc.log.push({ t: rel(), fn: 'retrieval', phase: 'injected', tag, value: lc.injected });
     } finally { lc.running = false; lc.activeAbort = null; }
 }
@@ -196,6 +219,8 @@ async function reset() {
     lc.calls = 0; lc.log.length = 0; lc.injected = ''; lc.sense = ''; lc.captured = null;
     lc.running = false; lc.activeAbort = null; lc.aborts = 0; lc.failOnce = false;
     lc.hang = false; lc.progressBar = false;
+    lc.silent = false; lc.onRetrieval = null;
+    ctx.extensionPrompts = {};
     db.messageIndex = -1; db.rendered.length = 0; db.recallMs = 0; db.plotMs = 0; db.plotDoneAt = 0; db.lenAtPlotEnd = -1;
     state.last = null;
     ctx.extensionSettings.st_tree_lore.loreSenseEnabled = false;
@@ -624,6 +649,57 @@ test('异常场景', 'E7 关掉开关：完全还原，不再提前', async () =
     await stPush('第二句');
     eq(state.last, null, '不应该有提前记录');
     eq(lc.calls, 0, '关掉后不该被提前调用');
+});
+
+test('异常场景', 'E8 提前那一发撞 90 秒静默返回 → 当场判失败，绝不重跑一遍', async () => {
+    await reset(); primePrevTurn();
+    const real = globalThis.performance;
+    let clock = 0;
+    globalThis.performance = { now: () => clock };
+    lc.silent = true;                              // 清空注入位、正常返回
+    lc.onRetrieval = () => { clock += 90000; };    // 检索自己跑了 90 秒
+    try {
+        const evs = [];
+        const off = sf.onEvent((e) => evs.push(e));
+        const r = await sendTurn({ text: '撞上限的那一句' });
+        off();
+
+        eq(lc.calls, 1, '撞了上限就别再跑一遍 —— 重跑只会再等一个 90 秒');
+        eq(lc.injected, '', '槽位是空的，这一轮没有典籍');
+        const settled = evs.find((e) => e.kind === 'lore-settled');
+        ok(!!settled, '提前那发自己结束时就要报一次');
+        eq(settled.ok, false, '落地时就得认出静默超时，不能先报绿');
+        const first = evs.find((e) => e.kind === 'lore-first');
+        eq(first.ok, false, '壳里也要判失败');
+        ok(/90 秒/.test(String(first.err || '')), `原因要说清是它的上限：${first.err}`);
+        ok(r.totalMs < 3000, '不该再等第二趟');
+    } finally {
+        globalThis.performance = real;
+    }
+});
+
+test('异常场景', 'E9 跑满 90 秒但槽位真有东西 → 成功，不许误杀', async () => {
+    await reset(); primePrevTurn();
+    const real = globalThis.performance;
+    let clock = 0;
+    globalThis.performance = { now: () => clock };
+    lc.onRetrieval = () => { clock += 90000; };    // 慢，但检索到了东西
+    try {
+        const evs = [];
+        const off = sf.onEvent((e) => evs.push(e));
+        const r = await sendTurn({ text: '慢但有结果' });
+        off();
+
+        eq(lc.calls, 1, '跑完了就不用再跑');
+        ok(lc.injected, '槽位里应该有典籍');
+        const settled = evs.find((e) => e.kind === 'lore-settled');
+        eq(settled.ok, true, '槽位有东西就不是超时');
+        const first = evs.find((e) => e.kind === 'lore-first');
+        eq(first.ok, true, '壳里也该算成功');
+        ok(r.totalMs < 3000, '不该再等第二趟');
+    } finally {
+        globalThis.performance = real;
+    }
 });
 
 // =====================================================================

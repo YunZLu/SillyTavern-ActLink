@@ -446,6 +446,43 @@ test('A 状态机', 'A22 重跑途中点跳过：壳不能还挂在「等重跑�
     eq(d.state.retryInFlight, false, 'retrying 标记清掉');
 });
 
+test('A 状态机', 'A23 重跑又失败：done 必须放下「等重跑」那道闸门，秒表也得停', async () => {
+    const clock = makeClock();
+    const d = createDock({ now: clock.now, closeDelay: 3000 });
+    d.begin('normal', { retryable: { db: false, lore: true } });
+    d.run('db');
+    d.run('lore');
+    d.done('db', { ok: true });
+    d.done('lore', { ok: false, err: '撞 90 秒' });
+    d.settle();
+
+    const p1 = d.decide();
+    d.retry();                      // 用户点重试，只重跑 lore
+    await p1;
+    const p2 = d.decide();          // 壳挂在「等重跑结束」上
+    let released = false;
+    p2.then(() => { released = true; });
+    await sleep(10);
+    eq(released, false, '重跑没结束前不该放行');
+    clock.advance(91000);
+    eq(d.snapshot().items.lore.elapsed, 91000, '重跑途中秒表在走');
+
+    // 重跑又撞 90 秒 —— 浮板必须在这一次 done 上放开闸门。
+    // 以前壳只报 lore-retry-fail、没人接，于是这一行永远停在「执行中」，
+    // 秒表一直数、壳一直挂着，酒馆就转在那里（用户看到的就是这个）。
+    d.done('lore', { ok: false, err: '又撞 90 秒', force: true, ms: 90000 });
+    await sleep(10);
+    eq(d.state.retryInFlight, false, 'retrying 标记清掉，闸门放下');
+    eq(d.state.phase, 'deciding', '重跑还是失败 → 回去等用户再决定');
+    clock.advance(5000);
+    eq(d.snapshot().items.lore.elapsed, 90000, '结论到了秒表就得钉住，不能接着数');
+    eq(d.snapshot().items.lore.err, '又撞 90 秒', '失败原因要留在浮板上');
+
+    // 壳被重新问了一次（拿到的是新那道闸门），这一次用户选择跳过 → 放行
+    d.skip();
+    eq(await p2, 'skip', '跳过之后必须放行');
+});
+
 // =====================================================================
 // B. 壳里的重试：停下来等 → 重试 → 结果赶在提示词被读走之前写回
 // =====================================================================
@@ -838,13 +875,29 @@ test('B 壳内重试', 'B14 数据库慢把「起跑到拦截器」拖过 88 秒
     }
 });
 
-test('B 壳内重试', 'B15 提前那一发永远不结束 → 100 秒兜底放行，不能把整轮拖死', async () => {
-    resetLore();
+/**
+ * 虚拟时间跑一次：把 performance.now() 换成假钟，定时器一到点就把假钟推过去。
+ * 这样「等到 91 秒」这种用例不用真等 91 秒，而 elapsed / 阈值判断又是按真实
+ * 逻辑走的（不是硬塞一个结果）。
+ */
+async function withVirtualTime(fn) {
+    const realPerf = globalThis.performance;
     const realSetTimeout = globalThis.setTimeout;
-    // 只把「100 秒的兜底定时器」加速成立刻触发，别的定时器一律不动
-    globalThis.setTimeout = (fn, ms, ...a) => realSetTimeout(fn, ms >= 100000 ? 0 : ms, ...a);
-    lc.hang = true;
+    let clock = 0;
+    globalThis.performance = { now: () => clock };
+    globalThis.setTimeout = (cb, ms, ...a) => realSetTimeout(() => { clock += (Number(ms) || 0); cb(...a); }, 1);
     try {
+        return await fn(() => clock);
+    } finally {
+        globalThis.performance = realPerf;
+        globalThis.setTimeout = realSetTimeout;
+    }
+}
+
+test('B 壳内重试', 'B15 提前那一发永远不结束 + 注入位空 → 91 秒就认静默超时，不陪着它干等', async () => {
+    resetLore();
+    lc.hang = true;
+    await withVirtualTime(async (clockNow) => {
         const events = [];
         const off = onEvent((e) => events.push(e));
         setDecider(async () => 'skip');
@@ -853,12 +906,64 @@ test('B 壳内重试', 'B15 提前那一发永远不结束 → 100 秒兜底放�
         off();
 
         const first = events.find((e) => e.kind === 'lore-first');
-        ok(!!first, '兜底也要报一次结果，不能一声不响');
+        ok(!!first, '到点也要报一次结果，不能一声不响');
         eq(first.ok, false, '卡住就是失败');
-        ok(/100 秒/.test(String(first.err || '')), `原因要说清是兜底：${first.err}`);
+        // 以前这里只有「100 秒兜底」一条出路；现在先等到它自己的上限刚过一点
+        // （90 秒 + 1 秒）就看一眼注入位，空的当场判静默超时 —— 那才是真相。
+        ok(/90 秒/.test(String(first.err || '')), `原因要说清是它的上限：${first.err}`);
+        ok(clockNow() < 100000, `不该等到 100 秒兜底，实际 ${clockNow()}ms`);
         eq(r.promptValue, '', '本轮没有典籍注入');
+    });
+});
+
+test('B 壳内重试', 'B15b 永远不结束但注入位有东西 → 那是真卡住，走 100 秒兜底', async () => {
+    resetLore();
+    lc.hang = true;
+    // 注入位已经有东西 = 检索其实出结果了，只是拦截器收不了尾（LoreSense 挂着）
+    lc.onCall = () => { prompt.lorecodex_context = { value: 'LORE(卡住但有条目)' }; };
+    await withVirtualTime(async (clockNow) => {
+        const events = [];
+        const off = onEvent((e) => events.push(e));
+        setDecider(async () => 'skip');
+        setEnabled(true);
+        const r = await sendTurn({ text: '卡住但有结果' });
+        off();
+
+        const first = events.find((e) => e.kind === 'lore-first');
+        ok(!!first, '兜底也要报一次结果');
+        eq(first.ok, false, '卡住就是失败');
+        ok(/100 秒/.test(String(first.err || '')), `注入位有东西就不是静默超时，要说兜底：${first.err}`);
+        ok(clockNow() >= 100000, `应该等到兜底，实际 ${clockNow()}ms`);
+        eq(r.promptValue, 'LORE(卡住但有条目)', '它已经写进去的东西不能被我们清掉');
+    });
+});
+
+test('B 壳内重试', 'B15c 数据库比 lore 慢很多：兜底按「这一趟已经跑了多久」算，不重新起算', async () => {
+    resetLore();
+    const real = globalThis.performance;
+    let clock = 0;
+    globalThis.performance = { now: () => clock };
+    lc.silent = true;                       // 没命中，槽位空
+    lc.onCall = () => { clock += 60000; };  // 检索自己 60 秒跑完
+    // 数据库再拖 40 秒 → 壳进拦截器时 lore 已经跑了 100 秒（早就落地了）
+    const slowDb = async () => { await sleep(20); clock += 40000; };
+    emitter.on('user_message_rendered', slowDb);
+    try {
+        const events = [];
+        const off = onEvent((e) => events.push(e));
+        setDecider(async () => 'continue');
+        setEnabled(true);
+        const r = await sendTurn({ text: '数据库特别慢' });
+        off();
+
+        const first = events.find((e) => e.kind === 'lore-first');
+        eq(first.ok, true, '检索 60 秒就完了，空槽位是没命中');
+        // 关键：壳不能因为「数据库慢」再等一个 100 秒 —— 那正是浮板一直计时的原因
+        ok(clock < 120000, `不该重新起算兜底，实际时钟 ${clock}ms`);
+        eq(r.promptValue, '', '没命中');
     } finally {
-        globalThis.setTimeout = realSetTimeout;
+        globalThis.performance = real;
+        emitter.removeListener('user_message_rendered', slowDb);
     }
 });
 
