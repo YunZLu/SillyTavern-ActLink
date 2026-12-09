@@ -221,6 +221,7 @@ node test/dock-harness.mjs B      # 只跑壳内重试（B1–B9）
 
 node test/db-retry-harness.mjs    # 9 条：数据库重试派发什么、什么情况下拒绝
 node test/parallel-harness.mjs    # 20 条：并发本身，不许回归
+node test/meta-harness.mjs        # 7 条：manifest 和 index.js 的版本号/品牌名/设置 key 对不对得上
 ```
 
 - A 组：纯状态机，用假时钟把「亮灭时机 / 按钮语义 / 倒计时 / 幂等 / 重跑期间不放行」一条条跑一遍，不碰 DOM
@@ -228,6 +229,8 @@ node test/parallel-harness.mjs    # 20 条：并发本身，不许回归
   验证「停下来 → 重试 → 结果赶在提示词被读走之前写回槽位」
 - D 组：假 eventSource 只记「派发了什么」，验证两个事件的顺序/参数、synthetic 标记的立与放、
   以及各种拒绝分支（最后一楼不是用户消息 / 空消息 / 它自己中止 / 它没响应 / 向量召回 / 并发重入）
+- M 组：没有逻辑，纯防手滑——版本号在 `manifest.json` 和 `index.js` 各写一份，品牌名散在标题和 toast 里，
+  发版漏改一处就会出现「扩展列表 v2.0.0、面板 v1.11.1」，所以直接读文件比对
 
 界面（位置、3 秒自动消失、失败态按钮、手机分辨率）用本机 Chrome 跑真实 DOM + 真实 CSS 拍图验证，
 脚本在 `.workbuddy-ai/scratch/dock-preview/`（不在扩展目录里，不进 git）。

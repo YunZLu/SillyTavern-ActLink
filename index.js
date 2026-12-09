@@ -1,8 +1,8 @@
 /**
- * SceneForge 分幕工坊
+ * 分幕联动 · ActLink（LoreCodex × 数据库）
  * 只做三件事：把小说切成幕（离线切分，不花 API）→ 预览书库与幕 → 把幕按楼层导入聊天记录。
  * 切分引擎移植自 LoreCodex（MIT）的 importer.js。
- * 书库是自己的（sceneforge_store_v1），LoreCodex 的书只读借来看，不共用、不写入。
+ * 书库是自己的（sceneforge_store_v1，老名字没改，改了就丢书），LoreCodex 的书只读借来看，不共用、不写入。
  *
  * 注意：不要 import '/script.js' 或 '/scripts/extensions.js'。
  * 这两个模块带顶层 await，从扩展里再 import 会和 ST 启动流程互相等待而永久挂起（面板就是不出现）。
@@ -21,7 +21,15 @@ import { flattenScenes, filterByChapter, listVolumes } from './lib/scenes.js';
 
 const ctxOf = () => window.SillyTavern.getContext();
 
-const MODULE_KEY = 'scene_forge';
+/** 版本号：改这里要同时改 manifest.json，test/meta-harness.mjs 会对不上就报错。 */
+const VERSION = '2.0.0';
+/** 面板上显示的品牌：主名 + 副名（副名只说明它联动谁，不写"剧情"两个字）。 */
+const BRAND = '分幕联动';
+const BRAND_SUB = 'LoreCodex × 数据库';
+
+const MODULE_KEY = 'actlink';
+/** 改名前的老 key（scene_forge）：只在迁移时读一次，之后不再写。 */
+const LEGACY_MODULE_KEY = 'scene_forge';
 
 // 只读的别人的书在 state.corpusId 里带前缀，避免和自己库里的同名 id 撞车
 const FOREIGN_PREFIX = 'lc:';
@@ -89,7 +97,7 @@ function fmtChars(n) {
 function toast(kind, msg) {
     if (typeof toastr === 'undefined') return;
     const fn = toastr[kind] || toastr.info;
-    fn.call(toastr, msg, 'SceneForge');
+    fn.call(toastr, msg, BRAND);
 }
 
 /** ST 的聊天文件名时间戳格式：2026-11-28@23h15m11s773ms */
@@ -121,7 +129,7 @@ async function refreshCorpora() {
     try {
         foreignList = await foreign.listCorpora();
     } catch (err) {
-        console.warn('[SceneForge] 读取 LoreCodex 书库失败', err);
+        console.warn('[ActLink] 读取 LoreCodex 书库失败', err);
     }
     // 已经复制进自己库的，就不再列成「只读」——那本现在是我的书了，能删能改
     const ownIds = new Set(state.corpora.map((c) => c.id));
@@ -223,7 +231,11 @@ function injectDrawer() {
     const html = `
     <div class="inline-drawer">
         <div class="inline-drawer-toggle inline-drawer-header">
-            <b>SceneForge 分幕工坊</b>
+            <span class="sf-brand-wrap">
+                <b class="sf-brand">${BRAND}</b>
+                <span class="sf-brand-sub">${BRAND_SUB}</span>
+                <span class="sf-brand-ver">v${VERSION}</span>
+            </span>
             <div class="inline-drawer-icon fa-solid fa-circle-chevron-up"></div>
         </div>
         <div id="sf_drawer_root" class="inline-drawer-content sf-drawer" style="display:none">
@@ -350,7 +362,7 @@ function applyParallel() {
         parallel.setEnabled(true);
     } catch (err) {
         $('#sf_par_stat').text(`开启失败：${err?.message || err}`);
-        console.warn('[SceneForge] 并发开关没开成', err);
+        console.warn('[ActLink] 并发开关没开成', err);
         return;
     }
     renderParStat();
@@ -524,7 +536,7 @@ async function retryDb() {
         dock.done('db', { ok: r.ok, err: r.err, note: r.ok ? '重试成功' : '' });
         if (!r.ok) toast('error', `数据库重试没成功：${r.err}`);
     } catch (err) {
-        console.warn('[SceneForge] 数据库重试抛错', err);
+        console.warn('[ActLink] 数据库重试抛错', err);
         dock.done('db', { ok: false, err: String(err?.message || err) });
     }
 }
@@ -540,7 +552,7 @@ function runDockStop() {
         // → 数据库那边收到就取消向量等待门，我们这边收到就把拦截器壳放行
         ctxOf().stopGeneration?.();
     } catch (err) {
-        console.warn('[SceneForge] 停止生成失败', err);
+        console.warn('[ActLink] 停止生成失败', err);
     }
 }
 
@@ -572,7 +584,7 @@ function setupDock() {
         // 只观察模式：并发开关关着也把壳套上，浮板才有 LoreCodex 那一行
         parallel.setObserve(true);
     } catch (err) {
-        console.warn('[SceneForge] 浮板没接上 LoreCodex', err);
+        console.warn('[ActLink] 浮板没接上 LoreCodex', err);
     }
 
     const es = ctxOf().eventSource;
@@ -593,8 +605,21 @@ function setupDock() {
     });
 }
 
+/**
+ * 改名前叫 scene_forge。老用户的皮肤、自定义 CSS、选中的书库都挂在这个 key 下面，
+ * 直接换 key 等于把设置清零，所以第一次进来先搬一次家。
+ */
+function migrateLegacySettings(settings) {
+    if (settings[MODULE_KEY]) return;
+    const old = settings[LEGACY_MODULE_KEY];
+    if (!old || typeof old !== 'object') return;
+    settings[MODULE_KEY] = JSON.parse(JSON.stringify(old));
+    console.info('[ActLink] 已把旧设置（scene_forge）迁到 actlink');
+}
+
 function loadSettings() {
     const settings = ctxOf().extensionSettings;
+    migrateLegacySettings(settings);
     if (!settings[MODULE_KEY]) settings[MODULE_KEY] = {};
     const s = settings[MODULE_KEY];
     state.corpusId = String(s.corpusId || '');
@@ -1663,7 +1688,7 @@ async function deleteCurrent() {
     }
     const meta = currentCorpusMeta();
     const label = meta?.config?.name || state.corpusId;
-    if (!confirm(`删除书库「${label}」？\n\n只删分幕工坊自己库里的这份，不影响 LoreCodex。删除后不可撤销。`)) return;
+    if (!confirm(`删除书库「${label}」？\n\n只删分幕联动自己库里的这份，不影响 LoreCodex。删除后不可撤销。`)) return;
     await store.deleteCorpus(state.corpusId);
     state.corpusId = '';
     state.pack = null;
@@ -1881,7 +1906,7 @@ async function init() {
     loadSettings();
     const ready = await waitForSettingsHost();
     if (!ready) {
-        console.error('[SceneForge] 等待 #extensions_settings2 超时，面板未注入');
+        console.error('[ActLink] 等待 #extensions_settings2 超时，面板未注入');
         return;
     }
     injectDrawer();
@@ -1890,6 +1915,6 @@ async function init() {
 }
 
 init().catch((err) => {
-    console.error('[SceneForge] 初始化失败', err);
+    console.error('[ActLink] 初始化失败', err);
     $('#sf_meta').text('书库读取失败，请刷新页面重试');
 });

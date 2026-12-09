@@ -1,12 +1,12 @@
 {
-    "display_name": "SceneForge 分幕工坊",
+    "display_name": "分幕联动 · LoreCodex × 数据库",
     "loading_order": 60,
     "requires": [],
     "optional": [],
     "js": "index.js",
     "css": "style.css",
     "author": "YunZL",
-    "version": "1.11.1",
-    "homePage": "https://github.com/YunZLu/SillyTavern-SceneForge",
+    "version": "2.0.0",
+    "homePage": "https://github.com/YunZLu/SillyTavern-ActLink",
     "auto_update": false
 }

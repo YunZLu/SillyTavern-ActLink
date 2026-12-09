@@ -1,10 +1,12 @@
-# SceneForge 分幕工坊
+# 分幕联动 · ActLink
+
+**LoreCodex × 数据库**：把小说切成「幕」按楼层导进聊天记录，同时把 LoreCodex 的检索和数据库的召回从「排队」改成「同时跑」，失败了还能原地重来。
 
 把小说切成「幕」，再把幕按楼层导进酒馆的聊天记录。只做三件事：**切分 / 预览 / 导入**。
 
 切分引擎移植自 [LoreCodex](https://github.com/lena13144/lorecodex)（MIT）的 `importer.js`。
 
-**书库是自己的，不跟 LoreCodex 共用**（v1.6.0 起）：分幕工坊的数据存在 `sceneforge_store_v1`，删书只删自己这份，LoreCodex 那边一点不受影响。
+**书库是自己的，不跟 LoreCodex 共用**（v1.6.0 起）：分幕联动的数据存在 `sceneforge_store_v1`，删书只删自己这份，LoreCodex 那边一点不受影响。
 
 想把 LoreCodex 里已经切好的书拿过来，两条路：
 
@@ -13,7 +15,7 @@
 | **导入** | 管理面板 → 导入新书库 → 选 `.txt` / `.md` / `.epub` | 自己切一遍，存在自己库里 |
 | **借用再复制** | 书库里会列出 LoreCodex 的书，带 `只读` 角标 | 能看、能导出；点「转为我的书库」复制一份过来，去掉角标，和导入的书完全一样 |
 
-> 只读的意思是**只读不写**：分幕工坊永远不会往 `lorecodex_browser_store_v2` 里写任何东西，所以在只读书上删不掉、改不了（删按钮直接禁用）。卸载任一插件都不会删数据；只有清浏览器站点数据才会一起没。
+> 只读的意思是**只读不写**：分幕联动永远不会往 `lorecodex_browser_store_v2` 里写任何东西，所以在只读书上删不掉、改不了（删按钮直接禁用）。卸载任一插件都不会删数据；只有清浏览器站点数据才会一起没。
 > LoreCodex 如果切到它自己的「服务器存储（st-files）」模式，书不在 IndexedDB 里，这边就列不出来——那种模式请用「导入」。
 
 > **从 1.5.x 升上来的**：以前的书存在共用的那个库里，升级后会以「只读」的样子出现在列表里（带 `只读` 角标）。点开那本书 →「转为我的书库」复制一份过来就行，原库里的数据不会被改动，随时可以退回去。
@@ -23,23 +25,23 @@
 在酒馆里：**扩展面板 → 安装扩展 → 输入本仓库地址**
 
 ```
-https://github.com/YunZLu/SillyTavern-SceneForge
+https://github.com/YunZLu/SillyTavern-ActLink
 ```
 
 或者手动 clone 到扩展目录：
 
 ```bash
 cd SillyTavern/public/scripts/extensions/third-party
-git clone https://github.com/YunZLu/SillyTavern-SceneForge
+git clone https://github.com/YunZLu/SillyTavern-ActLink
 ```
 
-装完刷新页面，右侧扩展面板里会出现「SceneForge 分幕工坊」。
+装完刷新页面，右侧扩展面板里会出现「分幕联动 · LoreCodex × 数据库」。
 
 > 需要 SillyTavern 1.12.0 及以上（依赖 `ctx.openCharacterChat`）。
 
 ## 用法
 
-1. 右侧扩展面板 → **SceneForge 分幕工坊**（默认收起，点标题展开）
+1. 右侧扩展面板 → **分幕联动 · LoreCodex × 数据库**（默认收起，点标题展开）
 2. **打开书库管理面板** → **导入新书库** → 选 `.txt` / `.md` / `.epub`
    - 离线切分，不调用任何模型 API，不花钱
    - 自动识别 UTF-8 / GB18030 编码
@@ -260,6 +262,20 @@ style.css         面板样式
 - 手机 / 竖屏下书库管理面板改为全屏铺满（`100dvh` + 安全区内边距），不再用桌面那种居中浮层
 
 ## 更新记录
+
+### v2.0.0
+- **改名：SceneForge 分幕工坊 → 分幕联动**。名字直接写明它联动谁：**LoreCodex × 数据库**。
+  仓库地址换成 <https://github.com/YunZLu/SillyTavern-ActLink>（老地址 GitHub 会自动跳转），
+  本地目录改成 `third-party/actlink`
+- **面板标题加上版本号**：酒馆扩展列表里本来就会显示 `manifest.version`，但我们自己那个折叠抽屉的
+  标题一直没写，看起来像是没版本号。现在标题行是「分幕联动 · LoreCodex × 数据库 · v2.0.0」
+- **设置搬家**：`extension_settings` 的 key 从 `scene_forge` 换成 `actlink`，第一次加载时自动把旧 key
+  整份复制过来（皮肤、自定义 CSS、选中的书库、导出范围都在），搬完照常读写新 key
+- **书库没动**：IndexedDB 还叫 `sceneforge_store_v1`。名字带旧字样，但改了就等于把用户的书写丢，
+  所以这个内部标识永久保留，跟显示名无关
+- **测试台**：新增 `test/meta-harness.mjs` 7 条（版本号两边一致、`display_name` 拼得对、品牌里没有
+  「剧情」、旧名清干净、设置 key 与迁移都在），`dock-harness` 26 条 / `parallel-harness` 20 条 /
+  `db-retry-harness` 9 条无回归。抽屉标题用真实 CSS 在 900 / 390 / 320 三个宽度下拍图确认不换行、不溢出
 
 ### v1.11.1
 - **修：数据库自己的提示会闪一下才变成浮板**。原来只靠 400ms 轮询，气泡插进 DOM 到被收编之间

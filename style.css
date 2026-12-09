@@ -1,4 +1,4 @@
-/* SceneForge 分幕工坊
+/* 分幕联动 · ActLink（LoreCodex × 数据库）
  * 变量层：--sf-* 默认跟随酒馆主题，切主题时只换这几个值。
  * 所有尺寸用 em，跟着酒馆字号缩放；手机竖屏单独一套（全屏 sheet + 44px 触控目标）。
  */
@@ -89,6 +89,36 @@ body[data-sf-theme="sakura"] {
 }
 
 /* ── 侧栏面板 ───────────────────────────────────────────────────────────── */
+
+/* 抽屉标题：品牌名 + 联动对象 + 版本号，挤在一起，右边留给折叠箭头 */
+.sf-brand-wrap {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 0.15em 0.5em;
+    min-width: 0;
+}
+
+.sf-brand {
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+.sf-brand-sub {
+    font-size: 0.8em;
+    font-weight: 400;
+    opacity: 0.62;
+    white-space: nowrap;
+}
+
+.sf-brand-ver {
+    font-size: 0.72em;
+    font-weight: 400;
+    opacity: 0.45;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
 .sf-drawer {
     display: flex;
     flex-direction: column;
@@ -1876,6 +1906,20 @@ body.sf-modal-open {
 @media (max-width: 380px) {
     .sf-scene-meta {
         display: none;
+    }
+
+    /* 标题那一行「分幕联动 + LoreCodex × 数据库 + v2.0.0」在 320px 上会换行，
+       副名再小一档、间距收紧，让它尽量待在同一行 */
+    .sf-brand-wrap {
+        gap: 0.1em 0.35em;
+    }
+
+    .sf-brand-sub {
+        font-size: 0.68em;
+    }
+
+    .sf-brand-ver {
+        font-size: 0.66em;
     }
 
     .sf-modal-actions > .sf-btn-sm,

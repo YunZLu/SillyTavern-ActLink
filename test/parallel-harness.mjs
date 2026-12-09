@@ -1,5 +1,5 @@
 /**
- * SceneForge lib/parallel.js 测试台（v1.9.1）。
+ * 分幕联动 lib/parallel.js 测试台（v1.9.1）。
  *
  * 直接加载仓库里的 lib/parallel.js（data: URL，一个字节都不改），
  * 外面套一个「行为等价」的假酒馆 + 假 LoreCodex + 假数据库，跑三组断言：
