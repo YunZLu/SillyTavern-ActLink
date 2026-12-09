@@ -406,8 +406,49 @@ test('A 状态机', 'A20 已经开始收起时，后到的权威失败要把浮�
     eq(d.snapshot().countdown > 0, true, '要重新起倒计时');
 });
 
+test('A 状态机', 'A21 跳过常驻：两项都还在转的时候按下去也得有用', async () => {
+    const clock = makeClock();
+    const d = createDock({ now: clock.now, closeDelay: 3000 });
+    openBoth(d, clock);            // db / lore 都是 running，一个都没失败
+    // 以前「跳过」只处理失败项，这会儿按下去等于没按 —— 而用户按它的时机恰恰就是
+    // 「它没失败，只是太慢了」。所以执行中/还没开始的也一并跳过。
+    d.skip();
+    eq(d.state.items.db.status, 'skipped', '数据库那一行');
+    eq(d.state.items.lore.status, 'skipped', '典籍那一行');
+    eq(d.state.phase, 'closing', '阶段');
+    clock.advance(3100);
+    eq(d.tick(), 'close', '3 秒后收起');
+});
+
+test('A 状态机', 'A22 重跑途中点跳过：壳不能还挂在「等重跑」上', async () => {
+    const clock = makeClock();
+    const d = createDock({ now: clock.now, closeDelay: 3000 });
+    d.begin('normal', { retryable: { db: true, lore: true } });
+    d.run('db');
+    d.run('lore');
+    d.done('db', { ok: false, err: '规划失败' });
+    d.done('lore', { ok: true });
+    d.settle();
+
+    const p1 = d.decide();
+    d.retry('db');
+    await p1;
+    // 壳第二次问：数据库还在重跑，它挂在「等重跑结束」那道闸门上
+    const p2 = d.decide();
+    let released = false;
+    p2.then(() => { released = true; });
+    await sleep(10);
+    eq(released, false, '重跑没结束前不该放行');
+
+    d.skip();                       // 用户改主意了：不要了，往下走
+    eq(await p2, 'continue', '跳过之后必须放行，不能把酒馆转在这里');
+    eq(d.state.items.db.status, 'skipped', '重跑中的项标跳过');
+    eq(d.state.retryInFlight, false, 'retrying 标记清掉');
+});
+
 // =====================================================================
-// B. 壳里的重试：停下来等 → 重试 → 结果赶在提示词被读走之前写回// =====================================================================
+// B. 壳里的重试：停下来等 → 重试 → 结果赶在提示词被读走之前写回
+// =====================================================================
 const KEY = 'loreCodexGenerateInterceptor';
 const chat = [];
 let textarea = '';
@@ -480,6 +521,20 @@ window[KEY] = fakeInterceptor;
 
 const sf = await load('../lib/parallel.js');
 const { setEnabled, setDecider, setObserve, onEvent, state } = sf;
+
+// ── LoreCodex 检索预算的探测 ───────────────────────────────────────────────
+// 它现在是启动后拉一次 lorecodex 的 index.js、正则抠 RETRIEVAL_TIMEOUT_MS。
+// 测试台给它一份假源码（90000），别让它真发请求；顺便把「读到了」这条路测了。
+// 先预热一次：probe 只跑一次，后面的用例都吃这个值。
+globalThis.location = { href: 'http://localhost/' };
+globalThis.fetch = async (url) => ({
+    ok: String(url).includes('st-tree-lore/index.js'),
+    status: 200,
+    text: async () => 'const RETRIEVAL_TIMEOUT_MS = 90000;\n',
+});
+setEnabled(true);
+await sleep(20);
+setEnabled(false);
 
 function resetLore() {
     try { setEnabled(false); } catch (_) { /* 忽略 */ }

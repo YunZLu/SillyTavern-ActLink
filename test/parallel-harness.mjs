@@ -72,12 +72,23 @@ ctx.substituteParams = (s) => String(s)
     .replace(/<USER>/gi, ctx.name1)
     .replace(/<BOT>/gi, ctx.name2);
 globalThis.window = { SillyTavern: { getContext: () => ctx } };
-globalThis.document = { getElementById: (id) => (id === 'send_textarea' ? { value: textarea } : null) };
+globalThis.document = {
+    getElementById: (id) => (id === 'send_textarea' ? { value: textarea } : null),
+    // 真实 LoreCodex 用 .lorecodex-progress 标记「翻书那一趟还在跑」（startRetrievalProgress
+    // 挂上、finally 里的 stopRetrievalProgress 摘掉）。默认不挂 —— 老用例都是按
+    // 「没有进度条」写的（E4 就断言了这种情况下不该多调一次）。要验取消行为的用例
+    // 自己把 lc.progressBar 置 true。
+    querySelector: (sel) => (sel === '.lorecodex-progress' && lc.progressBar ? { sel } : null),
+};
 
 // ---------- 假 LoreCodex ----------
 const lc = {
     calls: 0, log: [], injected: '', sense: '', captured: null,
     running: false, activeAbort: null, aborts: 0, failOnce: false,
+    /** 检索永不结束 —— 模拟「卡在第四轮精读 / LoreSense 挂住」 */
+    hang: false,
+    /** 挂个假进度条，让 cancelInFlight 认得出来 */
+    progressBar: false,
 };
 const lastUser = (msgs) => (msgs || []).filter((m) => m && m.is_user && !m.is_system && m.mes).slice(-1)[0];
 const lastUserMes = (msgs) => lastUser(msgs)?.mes || '';
@@ -100,6 +111,12 @@ async function runLoreRetrieval(chatArg, tag) {
     const ctrl = new AbortController();
     lc.activeAbort = ctrl;
     try {
+        if (lc.hang) {
+            // 卡死：promise 永远不 resolve。finally 也不会跑，lc.running 一直是 true，
+            // 正好模拟「进度条还挂着、那一趟还在飞」。
+            await new Promise(() => {});
+            return;
+        }
         await sleep(300); // 模拟网络检索
         if (ctrl.signal.aborted) { lc.injected = ''; lc.log.push({ t: rel(), fn: 'retrieval', phase: 'aborted', tag }); return; }
         lc.injected = `LORE(${hit?.mes || ''})`;
@@ -178,6 +195,7 @@ async function reset() {
     textarea = '';
     lc.calls = 0; lc.log.length = 0; lc.injected = ''; lc.sense = ''; lc.captured = null;
     lc.running = false; lc.activeAbort = null; lc.aborts = 0; lc.failOnce = false;
+    lc.hang = false; lc.progressBar = false;
     db.messageIndex = -1; db.rendered.length = 0; db.recallMs = 0; db.plotMs = 0; db.plotDoneAt = 0; db.lenAtPlotEnd = -1;
     state.last = null;
     ctx.extensionSettings.st_tree_lore.loreSenseEnabled = false;
@@ -408,6 +426,79 @@ test('分支场景', 'B8 拦截器被别家重新赋值：下一轮自动补回'
     ok(window[KEY].__sfParallel === true, '应该被重新套壳');
     eq(lc.calls, 1, '真跑次数');
     eq(lc.captured?.mes, '第二句', '检索用的 query');
+});
+
+// =====================================================================
+// 跳过：用户随时可能按「跳过」，按了就必须立刻放行
+// =====================================================================
+
+test('分支场景', 'B9 数据库还没跑完就点跳过：壳开始等的时候看见标记，直接放行', async () => {
+    await reset(); primePrevTurn();
+    lc.hang = true; lc.progressBar = true;
+    const p = sendTurn({ text: '第二句', plotMs: 120 });
+    await sleep(60);
+    // 这会儿数据库还在 AFTER_COMMANDS 里跑，酒馆还没来调拦截器 —— 闸门根本还没架起来。
+    // 一次性 resolve 会落空，所以壳必须靠 skipped 这个标记记住「用户说不要了」。
+    eq(sf.skipNow(), false, '闸门还没架起来时 skipNow 只留标记');
+    const r = await Promise.race([p, sleep(3000).then(() => null)]);
+    ok(r, '点了跳过之后这一轮必须放行，不能一直等下去');
+    ok(r.totalMs < 800, `不该再等 lore，实际 ${r.totalMs}ms`);
+    eq(lc.aborts, 1, '还在飞的那一趟应该被掐掉（进度条在 = 它真的还在跑）');
+});
+
+test('分支场景', 'B10 壳正卡在等 lore 时点跳过：闸门立刻放下', async () => {
+    await reset(); primePrevTurn();
+    lc.hang = true;
+    const p = sendTurn({ text: '第二句', plotMs: 0 });
+    await sleep(80);              // 已经进 firstPass，正 await 那一趟永不结束的检索
+    eq(sf.skipNow(), true, '这时候闸门应该在');
+    const r = await Promise.race([p, sleep(3000).then(() => null)]);
+    ok(r, '应该立刻放行');
+    ok(r.totalMs < 600, `不该再等 lore，实际 ${r.totalMs}ms`);
+    // 没有进度条 → 不认识的「在飞」，别乱调一次拦截器（会白起一趟新检索）
+    eq(lc.aborts, 0, '没有进度条时不该调 cancelInFlight');
+});
+
+test('分支场景', 'B11 跳过是持久的：同一轮后面的调用也不会再等', async () => {
+    await reset(); primePrevTurn();
+    lc.hang = true;
+    const p = sendTurn({ text: '第二句', plotMs: 0 });
+    await sleep(60);
+    sf.skipNow();
+    await Promise.race([p, sleep(3000)]);
+    // 酒馆同一轮里可能再调一次拦截器（真实 script.js:4505 只调一次，
+    // 但别的插件也会转发）。跳过之后不该又被拖住
+    const t0 = Date.now();
+    await Promise.race([
+        window[KEY](chat.slice(), 4096, () => {}, 'normal'),
+        sleep(3000),
+    ]);
+    ok(Date.now() - t0 < 500, `第二次调用也不该等，实际 ${Date.now() - t0}ms`);
+});
+
+// =====================================================================
+// 检索预算：读到了就跟着它走，读不到宁可不判超时
+// =====================================================================
+
+test('预算探测', 'P1 读到 90 秒：判据 88 秒、兜底 100 秒', async () => {
+    const d = sf.__setLoreBudgetForTest(90000);
+    eq(d.silent, 88000, '静默超时判据');
+    eq(d.guard, 100000, '兜底放行');
+});
+
+test('预算探测', 'P2 读不到（它改了常量 / 改了路径 / 离线）：不判超时，只留 5 分钟兜底', async () => {
+    const d = sf.__setLoreBudgetForTest(0);
+    eq(d.silent, Infinity, '未知预算时永远不当成超时 —— 猜小了会把正常跑完的长检索误杀');
+    eq(d.guard, 300000, '真卡死了还是得放行，不能把酒馆永远转下去');
+    sf.__setLoreBudgetForTest(0);
+});
+
+test('预算探测', 'P3 未知预算下长检索照样算成功（不误杀）', async () => {
+    sf.__setLoreBudgetForTest(0);
+    await reset(); primePrevTurn();
+    await sendTurn({ text: '第二句', plotMs: 50 });
+    eq(state.last?.ok, true, '这一轮应该算成功');
+    sf.__setLoreBudgetForTest(0);
 });
 
 // =====================================================================

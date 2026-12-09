@@ -2818,6 +2818,14 @@ body.sf-dlg-open {
     opacity: 0.7;
 }
 
+/* 常驻工具条：重试 / 跳过 / 停止，挤在标题右边一行 */
+.sf-dock-tools {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 0 0 auto;
+}
+
 .sf-dock-row {
     display: grid;
     grid-template-columns: auto auto 1fr auto auto;
@@ -2976,6 +2984,16 @@ body.sf-dlg-open {
 
     .sf-dock-head {
         padding-bottom: 1px;
+    }
+
+    /* 手机上三个按钮的文案会跟标题抢地方，收紧内边距和间距 */
+    .sf-dock-tools {
+        gap: 4px;
+    }
+
+    .sf-dock-act,
+    .sf-dock-stop {
+        padding: 2px 7px;
     }
 
     .sf-dock-actions {
