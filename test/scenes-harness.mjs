@@ -22,7 +22,7 @@ async function dataUrl(url) {
     return 'data:text/javascript;base64,' + Buffer.from(src, 'utf8').toString('base64');
 }
 
-const { flattenScenes, filterByChapter } = await import(await dataUrl(new URL('../lib/scenes.js', import.meta.url)));
+const { flattenScenes, filterByChapter, sceneLabel } = await import(await dataUrl(new URL('../lib/scenes.js', import.meta.url)));
 
 const results = [];
 class Fail extends Error {}
@@ -121,6 +121,90 @@ test('S7 filterByChapter 吃两种列表都一样（楼层号不能飘）', () =
     const b = filterByChapter(flattenScenes(makePack(), '', { withText: false }), '2', '3');
     eq(b.length, a.length, '挑出来的幕数');
     eq(b.map((s) => s.nodeId).join('|'), a.map((s) => s.nodeId).join('|'), '挑出来的幕');
+});
+
+/** 标签：幕自己的 tone_tags 优先，没有就沿用章的；空白去掉、重复去掉 */
+test('S8 标签从 LoreCodex 的 tone_tags 取', () => {
+    const pack = {
+        indexData: {
+            arcs: [{
+                title: '第1章 甲',
+                series: '第一卷',
+                order: 1,
+                tone_tags: ['战斗/危机'],
+                scenes: [
+                    { node_id: 'a', order: 1, title: '第1章 甲' },
+                    { node_id: 'b', order: 2, title: '第1章 乙', tone_tags: [' 温情/日常 ', '战斗/危机', ''] },
+                ],
+            }],
+        },
+        textsData: { a: { text: '一' }, b: { text: '二' } },
+    };
+    const list = flattenScenes(pack);
+    eq(list[0].tags.join('|'), '战斗/危机', '幕没有自己的标签 → 沿用章的');
+    eq(list[1].tags.join('|'), '温情/日常|战斗/危机', '幕自己的标签优先，去空白、去重');
+    // 不拼正文那条路径也要带上标签（搜索走的是它）
+    const fast = flattenScenes(pack, '', { withText: false });
+    eq(fast[1].tags.join('|'), '温情/日常|战斗/危机', '不拼正文时标签也在');
+});
+
+/** 章内序号：没幕名时拼「章名 n」要用 */
+test('S9 幕记住自己在章里是第几幕、这章一共几幕', () => {
+    const pack = {
+        indexData: {
+            arcs: [{
+                title: '第2章 章名2', series: '', order: 1,
+                scenes: [
+                    { node_id: 'a', order: 1, title: '第2章 章名2' },
+                    { node_id: 'b', order: 2, title: '第2章 章名2' },
+                    { node_id: 'c', order: 3, title: '第2章 章名2' },
+                ],
+            }],
+        },
+        textsData: { a: { text: '一' }, b: { text: '二' }, c: { text: '三' } },
+    };
+    const list = flattenScenes(pack);
+    eq(list.map((s) => s.arcIndex).join(','), '1,2,3', '章内序号');
+    eq(list.map((s) => s.arcSceneCount).join(','), '3,3,3', '本章幕数');
+});
+
+/** 命名：不再出现「正文」；没幕名 → 章名（多幕补序号，不加括号） */
+test('S10 没幕名：一章一幕写章名，一章多幕写「章名 n」', () => {
+    const one = flattenScenes({
+        indexData: { arcs: [{ title: '第3章 孤峰', series: '', order: 1, scenes: [{ node_id: 'a', order: 1, title: '第3章 孤峰' }] }] },
+        textsData: { a: { text: '一' } },
+    });
+    eq(sceneLabel(one[0]), '孤峰', '一章一幕 → 章名（去掉章号）');
+
+    const many = flattenScenes({
+        indexData: {
+            arcs: [{
+                title: '第4章 起局', series: '', order: 1,
+                scenes: [
+                    { node_id: 'a', order: 1, title: '第4章 起局' },
+                    { node_id: 'b', order: 2, title: '第4章 起局' },
+                ],
+            }],
+        },
+        textsData: { a: { text: '一' }, b: { text: '二' } },
+    });
+    eq(sceneLabel(many[0]), '起局 1', '多幕第一幕');
+    eq(sceneLabel(many[1]), '起局 2', '多幕第二幕，不带括号');
+    ok(!sceneLabel(many[0]).includes('正文'), '不能再写「正文」');
+});
+
+test('S11 有幕名：去掉重复章号；full 保留完整标题', () => {
+    const list = flattenScenes({
+        indexData: {
+            arcs: [{
+                title: '第12章 台球', series: '', order: 1,
+                scenes: [{ node_id: 'a', order: 1, title: '第12章 台球（上）' }],
+            }],
+        },
+        textsData: { a: { text: '一' } },
+    });
+    eq(sceneLabel(list[0]), '台球（上）', '默认去掉章号');
+    eq(sceneLabel(list[0], { full: true }), '第12章 台球（上）', 'full 保留原样');
 });
 
 // =====================================================================

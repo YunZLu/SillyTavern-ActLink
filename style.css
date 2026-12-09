@@ -933,6 +933,25 @@ body.sf-busy-open {
     padding: 0 4px 4px;
 }
 
+/* 展开后固定高度、里面自己滚：手机上一卷一卷展开会把幕列表整个顶下去，
+ * 想接着看幕还得往上划半天。表头吸顶，滚到中间也知道哪列是什么。 */
+.sf-fold-scroll {
+    max-height: min(34vh, 240px);
+    overflow-y: auto;
+    overflow-x: hidden;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+}
+
+.sf-fold-scroll .sf-table thead th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--sf-surface-low);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+}
+
 /* 分卷明细的行可以点：点一下只看这卷，再点一下回到全书 */
 .sf-vol-row {
     cursor: pointer;
@@ -1011,12 +1030,28 @@ body.sf-busy-open {
     padding-left: 30px;
 }
 
-.sf-scene-count {
+/* 幕的标签（LoreCodex 的 tone_tags）：小字，别抢标题的位置 */
+.sf-scene-tags {
+    flex: 0 1 auto;
+    display: flex;
+    gap: 4px;
+    min-width: 0;
+    overflow: hidden;
+}
+
+.sf-scene-tag {
     flex: none;
-    font-size: 0.74em;
-    opacity: 0.6;
-    font-variant-numeric: tabular-nums;
+    font-size: 0.68em;
+    line-height: 1.5;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--sf-surface);
+    border: 1px solid var(--sf-line);
+    opacity: 0.55;
     white-space: nowrap;
+    max-width: 8em;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 .sf-scene-range {
@@ -1154,7 +1189,7 @@ body.sf-busy-open {
 }
 
 .sf-scene-title {
-    flex: 1;
+    flex: 0 1 auto;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1314,6 +1349,15 @@ body.sf-busy-open {
     display: none;
 }
 
+/* 正文面板上的标签：和幕行里的小胶囊同一套样子 */
+.sf-reader-tags {
+    flex: none;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding: 4px 12px 0;
+}
+
 .sf-reader-body {
     flex: 1;
     min-height: 0;
@@ -1337,10 +1381,10 @@ body.sf-busy-open {
     line-height: 1.7;
 }
 
-/* 页脚用 grid：主参数区吃掉剩余宽度，提示和导出按钮各自按内容宽 */
+/* 页脚：管理面板只剩一颗「导出到聊天记录」（靠右），
+ * 导入 / 皮肤弹窗是「提示 + 按钮」，提示靠左、按钮靠右。 */
 .sf-modal-foot {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto;
+    display: flex;
     align-items: center;
     gap: 10px;
     padding: 10px 14px;
@@ -1349,49 +1393,30 @@ body.sf-busy-open {
     background: var(--sf-surface-low);
 }
 
-.sf-foot-main {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    flex-wrap: wrap;
+/* 弹窗里那行灰色小字：排到按钮左边（导入 / 皮肤弹窗是「提示 + 按钮」） */
+.sf-foot-hint {
+    order: -1;
     min-width: 0;
+    margin-right: auto;
+    font-size: 0.8em;
+    opacity: 0.7;
 }
 
-.sf-foot-act {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    min-width: 0;
+/* 酒馆的 .menu_button 带 `width: min-content`，放进 flex 页脚会被压成一根竖条
+ * （「应用并启用」六个字竖着排）。这里给足宽度，文字不换行。 */
+.sf-modal-foot > .menu_button {
+    flex: none;
+    width: auto;
+    min-width: 7.2em;
+    padding: 7px 16px;
+    white-space: nowrap;
 }
 
 #sf_modal_export {
     white-space: nowrap;
-    margin: 0;
+    margin: 0 0 0 auto;
     padding: 7px 16px;
     border-radius: var(--sf-radius-sm);
-}
-
-.sf-foot-toggle {
-    display: none;
-}
-
-.sf-foot-label {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 0.82em;
-    margin: 0;
-    white-space: nowrap;
-    flex: none;
-}
-
-.sf-foot-label select {
-    max-width: 260px;
-}
-
-.sf-foot-hint {
-    font-size: 0.8em;
-    opacity: 0.7;
 }
 
 /* ── 导入设置弹窗 ───────────────────────────────────────────────────────── */
@@ -1435,38 +1460,41 @@ body.sf-busy-open {
 }
 
 /* 章节范围（导出用） */
-.sf-range {
+/* 导出确认页里的范围输入（分卷 / 第几章到第几章） */
+.sf-exp-field {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-size: 0.94em;
+}
+
+.sf-exp-field > span {
+    opacity: 0.6;
+    font-size: 0.92em;
+}
+
+.sf-exp-field select {
+    width: 100%;
+    max-width: none;
+}
+
+.sf-exp-range {
     display: flex;
     align-items: center;
     gap: 5px;
     flex-wrap: wrap;
-    font-size: 0.82em;
 }
 
-.sf-range-label {
-    opacity: 0.6;
-}
-
-.sf-range input {
-    width: 62px;
+.sf-exp-range input {
+    width: 68px;
     flex: 0 0 auto;
     text-align: center;
     padding: 4px 6px;
 }
 
-.sf-range .sf-btn-sm {
+.sf-exp-range .sf-btn-sm {
     margin-left: auto;
     flex: 0 0 auto;
-}
-
-.sf-foot-range {
-    gap: 6px;
-}
-
-.sf-foot-range input {
-    width: 68px;
-    text-align: center;
-    padding: 4px 6px;
 }
 
 /* 导入前的目录预览 */
@@ -1785,19 +1813,22 @@ body.sf-busy-open {
     min-height: 2.4em;
 }
 
-/* 管理器里那行「聊天记录」：桌面端也要有，所以不复用只在手机上出现的 .sf-book-bar */
+/* 管理器里那行「聊天记录」：桌面端也要有，所以不复用只在手机上出现的 .sf-book-bar。
+ * 竖着排三行 —— 标题 / 下拉 / 两颗按钮：手机上横着挤会换行换得七零八落，
+ * 竖排以后「绑定当前」「解绑」永远是同一行、等宽。 */
 .sf-bind-bar {
     flex: none;
     display: flex;
-    align-items: center;
-    gap: 8px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
     padding: 8px 12px;
     border-bottom: 1px solid var(--sf-line);
     background: var(--sf-surface-low);
 }
 
 .sf-bind-bar .sf-bar-label {
-    flex: none;
+    display: block;
     font-size: 0.78em;
     font-weight: 700;
     letter-spacing: 0.04em;
@@ -1805,30 +1836,39 @@ body.sf-busy-open {
 }
 
 .sf-bind-bar select {
-    flex: 1;
+    width: 100%;
     min-width: 0;
-    width: auto;
     max-width: none;
 }
 
-.sf-bind-bar .sf-btn-sm {
-    flex: none;
-    min-width: 5.6em; /* 「绑定当前」和「解绑」等宽，不然一排按钮参差不齐 */
+/* 两颗按钮等分一行：不管字多长，宽度永远一样 */
+.sf-bind-bar .sf-bind-acts {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    margin-top: 0;
+}
+
+.sf-bind-bar .sf-bind-acts > .sf-btn-sm {
+    width: 100%;
+    min-width: 0;
     text-align: center;
 }
 
 /* 映射关系只读展示（自定义时才有字）：要改就重新绑，弹窗里可以选范围。
  * 用 .text_pole 一起选，是为了压过酒馆自己的 `.text_pole { width: 100% }`。 */
 .sf-bind-map {
-    flex: 0 1 auto;
     min-width: 0;
-    max-width: 22em;
     font-size: 0.74em;
     line-height: 1.3;
     opacity: 0.6;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+}
+
+.sf-bind-map:empty {
+    display: none;
 }
 
 .sf-bind-map.is-custom {
@@ -1900,6 +1940,8 @@ body.sf-busy-open {
     flex: none;
     display: inline-flex;
     gap: 4px;
+    /* 标题和标签靠左，按钮和字数靠右 */
+    margin-left: auto;
 }
 
 .sf-scene-exp,
@@ -1950,6 +1992,11 @@ body.sf-dlg-open {
     height: auto;
     max-height: 86vh;
     max-height: 86dvh;
+}
+
+/* 导出确认页要放下分卷 / 章节范围 / 标题 / 预览，比建分支那个宽一点 */
+.sf-exp-box {
+    width: min(560px, 94vw);
 }
 
 .sf-dlg-body {
@@ -2232,27 +2279,24 @@ body.sf-dlg-open {
         display: block;
     }
 
-    /* 聊天记录那行：标签 + 下拉占一行，两颗按钮摊平占下一行 */
+    /* 聊天记录：标题一行、下拉一行、两颗按钮等宽一行（竖排，见桌面端 .sf-bind-bar） */
     .sf-bind-bar {
-        flex-wrap: wrap;
-        row-gap: 6px;
         padding: 8px 10px;
     }
 
     .sf-bind-bar select {
-        flex: 1 1 calc(100% - 5.2em);
         min-height: 38px;
         font-size: 16px; /* iOS 聚焦不放大页面 */
     }
 
-    .sf-bind-bar .sf-btn-sm {
-        flex: 1 1 0;
-        min-width: 0;
+    .sf-bind-bar .sf-bind-acts > .sf-btn-sm {
+        min-height: 38px;
+        font-size: 0.92em;
         padding-left: 4px;
         padding-right: 4px;
     }
 
-    /* 映射说明跟两颗按钮挤在同一行：能缩就缩，别把按钮压成两行字 */
+    /* 映射说明在手机上太碎，收掉；自定义映射在绑定弹窗里还能看到 */
     .sf-bind-bar .sf-bind-map {
         display: none;
     }
@@ -2365,6 +2409,30 @@ body.sf-dlg-open {
         padding: 8px 12px;
         font-size: 0.88em;
         gap: 8px;
+        flex-wrap: wrap;
+        row-gap: 3px;
+    }
+
+    /* 标签换到第二行（跟着标题缩进），不然标题被挤成两三个字。
+     * basis 100% 必须配 border-box：不然 padding-left 会额外撑出去，整页横向溢出。 */
+    .sf-scene-tags {
+        order: 5;
+        flex: 1 1 100%;
+        box-sizing: border-box;
+        padding-left: calc(2.4em + 8px);
+    }
+
+    .sf-scene-tag {
+        font-size: 0.66em;
+    }
+
+    .sf-fold-scroll {
+        max-height: 30dvh;
+    }
+
+    .sf-exp-range input {
+        min-height: 36px;
+        font-size: 16px;
     }
 
     .sf-scene-no {
@@ -2467,94 +2535,24 @@ body.sf-dlg-open {
         line-height: 1.9;
     }
 
-    /* 页脚：默认只留「导出设置 + 导出」，其余折起来 */
+    /* 页脚只剩一颗导出按钮：撑满一行，好按 */
     .sf-modal-foot {
-        display: flex;
-        align-items: center;
         padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
-        gap: 8px;
         flex-wrap: wrap;
     }
 
-    .sf-foot-toggle {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        flex: none;
-        min-height: 40px;
-        padding: 0 12px;
-        border-radius: var(--sf-radius-sm);
-        border: 1px solid var(--sf-line);
-        background: var(--sf-surface);
-        color: var(--sf-fg);
-        font-size: 0.78em;
-        cursor: pointer;
-    }
-
-    .sf-foot-toggle[aria-expanded="true"] {
-        background: var(--sf-surface-hi);
-        border-color: var(--sf-accent);
-    }
-
-    .sf-foot-main {
-        display: none;
-    }
-
-    .sf-modal-foot.sf-foot-open .sf-foot-main {
-        display: flex;
-        flex-direction: column;
-        align-items: stretch;
-        gap: 8px;
-        flex: 1 1 100%;
-        order: -1;
-        padding-bottom: 8px;
-        border-bottom: 1px solid var(--sf-line);
-    }
-
-    .sf-foot-label {
-        flex: 1 1 100%;
-        justify-content: space-between;
-    }
-
-    .sf-foot-label select {
-        max-width: none;
-        flex: 1;
-        min-height: 38px;
-        font-size: 16px;
-    }
-
-    .sf-foot-range {
-        flex-wrap: wrap;
-        gap: 6px;
-    }
-
-    .sf-foot-range input {
-        width: 64px;
-        min-height: 36px;
-        font-size: 16px;
-    }
-
-    .sf-foot-act {
-        flex: 1;
-        min-width: 0;
-        margin-left: 0;
-        gap: 8px;
-    }
-
+    /* 提示自己占一行：和按钮挤一行时只会被截成「边写边…」 */
     .sf-foot-hint {
-        flex: 1;
-        min-width: 0;
+        flex: 1 0 100%;
         font-size: 0.72em;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+        white-space: normal;
     }
 
     #sf_modal_export {
-        flex: none;
-        min-height: 40px;
+        flex: 1 1 auto;
+        min-height: 42px;
         padding: 0 14px;
-        font-size: 0.86em;
+        font-size: 0.9em;
     }
 
     .sf-imp-box,
@@ -2602,14 +2600,6 @@ body.sf-dlg-open {
         padding: 0 4px;
         text-align: center;
         vertical-align: middle;
-    }
-
-    .sf-range input {
-        width: 66px;
-    }
-
-    .sf-foot-range input {
-        width: 66px;
     }
 
     .sf-imp-toc {

@@ -18,12 +18,12 @@ import { createSources } from './lib/dock-sources.js';
 import { createDbRetry } from './lib/db-retry.js';
 import { isSynthetic } from './lib/synthetic.js';
 import * as bindingsLib from './lib/bindings.js';
-import { flattenScenes, filterByChapter, listVolumes, chapterNumberOf } from './lib/scenes.js';
+import { flattenScenes, filterByChapter, listVolumes, sceneLabel } from './lib/scenes.js';
 
 const ctxOf = () => window.SillyTavern.getContext();
 
 /** 版本号：改这里要同时改 manifest.json，test/meta-harness.mjs 会对不上就报错。 */
-const VERSION = '2.2.0';
+const VERSION = '2.3.0';
 /** 面板上显示的品牌：主名 + 副名（副名只说明它联动谁，不写"剧情"两个字）。 */
 const BRAND = '分幕联动';
 const BRAND_SUB = 'LoreCodex × 数据库';
@@ -60,13 +60,9 @@ const state = {
     titleMode: 'none',
     theme: 'auto',
     customCss: '',
-    /* 侧边栏那一套导出设置（首页）：只管自己 */
+    /* 导出设置：首页和管理面板共用这一套，真正改它们的地方是导出确认页 */
     exportFrom: '',
     exportTo: '',
-    /* 书库管理面板那一套：章节范围 / 楼层标题 / 分卷，跟首页互不影响 */
-    mgrFrom: '',
-    mgrTo: '',
-    mgrTitleMode: 'none',
     /** 只看某一章（管理面板里点章头切换），空 = 不筛 */
     chapterOnly: '',
     rules: [],
@@ -167,6 +163,8 @@ async function loadCurrentPack() {
     else state.pack = await store.getCorpus(state.corpusId);
     state.sceneIndex = -1;
     state.exportables = null;
+    // 分卷可能是上一本书留下来的，读进来先清掉对不上的，否则侧栏会算成「0 幕」
+    normalizeScope();
     renderPanelMeta();
 }
 
@@ -254,14 +252,21 @@ function renderPanelMeta() {
         return;
     }
     // 只要数字，别拼正文
-    const all = flattenScenes(state.pack, '', { withText: false });
-    // 首页这套设置只管自己：不认管理面板的分卷，只认首页的章节范围
-    const picked = filterByChapter(flattenScenes(state.pack, '', { withText: false }), state.exportFrom, state.exportTo);
+    const all = exportableList(state.pack);
+    const totalScenes = structureReport(state.pack).sceneCount;
+    // 导出设置现在只有一套：分卷 + 章节范围都在导出确认页里改
+    const picked = filterByChapter(flattenScenes(state.pack, state.scope, { withText: false }), state.exportFrom, state.exportTo)
+        .filter((s) => s.hasText);
     const chars = picked.reduce((n, s) => n + (Number(s.chars) || 0), 0);
-    const tail = picked.length ? `0–${picked.length - 1} 楼` : '没有可导出的幕';
+    const start = picked.length ? indexOfScene(all, picked[0]) : -1;
+    const tail = picked.length && start >= 0
+        ? `第 ${start + 1}–${start + picked.length} 幕`
+        : (picked.length ? `${picked.length} 幕` : '没有可导出的幕');
     const ro = isForeignId(state.corpusId) ? '只读 · ' : '';
-    $meta.text(`${ro}共 ${all.length} 幕 · 导出 ${picked.length} 幕（${tail}）· ${fmtChars(chars)}`);
-    $btn.prop('disabled', picked.length === 0).text('导出到聊天记录');
+    const volText = state.scope ? ` · 卷「${state.scope}」` : '';
+    $meta.text(`${ro}共 ${totalScenes} 幕${volText} · 导出 ${picked.length} 幕（${tail}）· ${fmtChars(chars)}`);
+    // 范围是空的时候也别把按钮禁掉：改范围的地方就在按钮点开的确认页里，禁了就进不去了
+    $btn.prop('disabled', false).text('导出到聊天记录');
 }
 
 // ── 侧边栏面板 ──────────────────────────────────────────────────────────────
@@ -293,15 +298,6 @@ function injectDrawer() {
                     <button type="button" id="sf_bind_do" class="menu_button sf-btn-sm">绑定当前聊天</button>
                     <button type="button" id="sf_unbind" class="menu_button sf-btn-sm sf-hidden">解绑</button>
                 </div>
-            </div>
-            <div class="sf-range">
-                <span class="sf-range-label">章节</span>
-                第 <input id="sf_from" class="text_pole" type="number" min="0" placeholder="起" />
-                至 <input id="sf_to" class="text_pole" type="number" min="0" placeholder="止" /> 章
-                <button type="button" id="sf_range_all" class="menu_button sf-btn-sm">全部</button>
-            </div>
-            <div class="sf-row">
-                <select id="sf_title_mode" class="text_pole" title="导出到聊天时，每层楼第一行写什么"></select>
             </div>
             <button type="button" id="sf_open_manager" class="menu_button sf-btn">打开书库管理面板</button>
             <button type="button" id="sf_export" class="menu_button sf-btn sf-btn-primary">导出到聊天记录</button>
@@ -335,8 +331,6 @@ function injectDrawer() {
     </div>`;
     $('#extensions_settings2').append(html);
 
-    renderTitleModes();
-    renderRangeInputs();
     applyTheme(state.theme);
     $('.sf-theme-dot').on('click', function () {
         const id = String($(this).data('theme') || 'auto');
@@ -347,34 +341,9 @@ function injectDrawer() {
     $('#sf_corpus').on('change', async function () {
         await selectBook(String($(this).val() || ''));
     });
-    $('#sf_title_mode').on('change', function () {
-        state.titleMode = String($(this).val() || 'none');
-        persistSettings();
-        renderTitleModes();
-    });
-    const applyPanelRange = () => {
-        state.exportFrom = String($('#sf_from').val() || '');
-        state.exportTo = String($('#sf_to').val() || '');
-        persistSettings();
-        renderRangeInputs();
-        renderPanelMeta();
-    };
-    // 输入时防抖：连敲三位数就是三次重算，没必要
-    let panelRangeTimer = 0;
-    $('#sf_from, #sf_to').on('change', applyPanelRange);
-    $('#sf_from, #sf_to').on('input', function () {
-        clearTimeout(panelRangeTimer);
-        panelRangeTimer = setTimeout(applyPanelRange, 250);
-    });
-    $('#sf_range_all').on('click', function () {
-        state.exportFrom = '';
-        state.exportTo = '';
-        persistSettings();
-        renderRangeInputs();
-        renderPanelMeta();
-    });
     $('#sf_open_manager').on('click', () => openManager());
-    $('#sf_export').on('click', () => runExport('panel'));
+    // 导出设置（分卷 / 章节范围 / 楼层标题）全在确认页里，这里只有一颗按钮
+    $('#sf_export').on('click', () => runExport());
     $('#sf_bind_do').on('click', bindCurrentChat);
     $('#sf_unbind').on('click', unbindCurrentChat);
     $('#sf_par').prop('checked', state.parallelLore).on('change', async function () {
@@ -689,18 +658,21 @@ function loadSettings() {
     if (!settings[MODULE_KEY]) settings[MODULE_KEY] = {};
     const s = settings[MODULE_KEY];
     state.corpusId = String(s.corpusId || '');
-    state.titleMode = TITLE_MODES.some((m) => m.id === s.titleMode) ? s.titleMode : 'none';
     state.theme = THEMES.some((t) => t.id === s.theme) ? s.theme : 'auto';
     state.customCss = String(s.customCss || '');
-    state.exportFrom = String(s.exportFrom || '');
-    state.exportTo = String(s.exportTo || '');
-    // 管理面板那套设置是后加的：老用户没有这几个键，第一次按首页那套抄一份，
-    // 免得升级上来发现「章节范围空了」。
-    state.mgrFrom = s.mgrFrom === undefined ? state.exportFrom : String(s.mgrFrom || '');
-    state.mgrTo = s.mgrTo === undefined ? state.exportTo : String(s.mgrTo || '');
-    state.mgrTitleMode = TITLE_MODES.some((m) => m.id === s.mgrTitleMode)
+    // v2.2 之前首页和管理面板各存一套（exportFrom/To、mgrFrom/To）：现在合并成一套，
+    // 管理面板那套是真正在用的，优先拿它；老用户升级上来不会看到「范围空了」。
+    const pickStr = (...vals) => {
+        for (const v of vals) if (v !== undefined && v !== null && String(v) !== '') return String(v);
+        return '';
+    };
+    state.exportFrom = pickStr(s.mgrFrom, s.exportFrom);
+    state.exportTo = pickStr(s.mgrTo, s.exportTo);
+    // 分卷也是导出设置的一部分，跟着一起记；换书时 normalizeScope 会清掉对不上的
+    state.scope = String(s.scope || '');
+    state.titleMode = TITLE_MODES.some((m) => m.id === s.mgrTitleMode)
         ? s.mgrTitleMode
-        : (s.mgrTitleMode === undefined ? state.titleMode : 'none');
+        : (TITLE_MODES.some((m) => m.id === s.titleMode) ? s.titleMode : 'none');
     state.readerHeight = Number(s.readerHeight) || 0;
     // 绑定关系：先读新的，再把老的 exportChat 搬进来（只搬一次）
     const migrated = bindingsLib.migrateLegacy(s.bindings, s.exportChat);
@@ -726,9 +698,7 @@ function persistSettings() {
     s.customCss = state.customCss;
     s.exportFrom = state.exportFrom;
     s.exportTo = state.exportTo;
-    s.mgrFrom = state.mgrFrom;
-    s.mgrTo = state.mgrTo;
-    s.mgrTitleMode = state.mgrTitleMode;
+    s.scope = state.scope;
     s.readerHeight = state.readerHeight;
     s.bindings = state.bindings;
     s.parallelLore = !!state.parallelLore;
@@ -757,45 +727,25 @@ function applyTheme(id) {
     $('.sf-theme-dot').removeClass('active').filter(`[data-theme="${t}"]`).addClass('active');
 }
 
-function renderRangeInputs() {
-    $('#sf_from').val(state.exportFrom);
-    $('#sf_to').val(state.exportTo);
-    $('#sf_from_m').val(state.mgrFrom);
-    $('#sf_to_m').val(state.mgrTo);
-}
-
 /** 当前启用的规则组（交给 importer 取并集）。 */
 function currentChapRules() {
     return rulesLib.activeRules(state.rules);
 }
 
-/** 去掉「第28章 」这类编号前缀，只留标题本体。 */
-function bareTitle(title) {
-    const t = String(title || '');
-    const stripped = t.replace(/^\s*第\s*[0-9０-９零〇一二三四五六七八九十百千万两]+\s*[章节回话幕話]\s*[、,，.。:：\-—·]?\s*/, '').trim();
-    return stripped || t;
-}
-
-/** 按「楼层标题」设置拼一层楼的内容（mode 不传就用管理面板那套设置）。 */
-function floorText(scene, mode = state.mgrTitleMode) {
-    if (mode === 'full') return `${scene.title}\n\n${scene.text}`;
-    if (mode === 'bare') return `${bareTitle(scene.title)}\n\n${scene.text}`;
+/** 按「楼层标题」设置拼一层楼的内容（mode 不传就用当前导出设置）。 */
+function floorText(scene, mode = state.titleMode) {
+    if (mode === 'full') return `${sceneLabel(scene, { full: true })}\n\n${scene.text}`;
+    if (mode === 'bare') return `${sceneLabel(scene)}\n\n${scene.text}`;
     return scene.text;
 }
 
-/** 幕名：跟着「楼层标题」设置走 —— 去编号模式下就是「台球」而不是「第12章 台球」。 */
-function sceneDisplayName(scene, mode = state.mgrTitleMode) {
+/**
+ * 幕名：跟着「楼层标题」设置走 —— 去编号模式下就是「台球」而不是「第12章 台球」。
+ * 没幕名的幕按章名走，一章多幕补序号，不再出现「正文」。
+ */
+function sceneDisplayName(scene, mode = state.titleMode) {
     if (!scene) return '';
-    return mode === 'none' ? bareTitle(scene.title) : String(scene.title || '');
-}
-
-function renderTitleModes() {
-    const opts = (mode) => TITLE_MODES
-        .map((m) => `<option value="${esc(m.id)}"${m.id === mode ? ' selected' : ''}>${esc(m.name)}</option>`)
-        .join('');
-    // 两处各管各的：首页选「不加标题」不会把管理面板也改掉
-    $('#sf_title_mode').html(opts(state.titleMode));
-    $('#sf_title_mode_m').html(opts(state.mgrTitleMode));
+    return sceneLabel(scene, { full: mode === 'full' });
 }
 
 // ── 书库管理面板 ────────────────────────────────────────────────────────────
@@ -836,8 +786,10 @@ function openManager() {
                 <span class="sf-bar-label">聊天记录</span>
                 <select id="sf_bind_select" class="text_pole" title="这本书绑定的聊天记录；切换后按钮数量跟着楼层数变"></select>
                 <span id="sf_bind_map" class="sf-bind-map" title="楼层 ↔ 幕的对应关系。要改就点「绑定当前」重新绑，弹窗里可以自定义范围。"></span>
-                <button type="button" id="sf_bind_m" class="menu_button sf-btn-sm" title="把当前打开的聊天记录绑给这本书">绑定当前</button>
-                <button type="button" id="sf_unbind_m" class="menu_button sf-btn-sm" title="解绑当前选中的那份">解绑</button>
+                <div class="sf-bind-acts">
+                    <button type="button" id="sf_bind_m" class="menu_button sf-btn-sm" title="把当前打开的聊天记录绑给这本书">绑定当前</button>
+                    <button type="button" id="sf_unbind_m" class="menu_button sf-btn-sm" title="解绑当前选中的那份">解绑</button>
+                </div>
             </div>
             <div class="sf-modal-body sf-mgr-body">
                 <div class="sf-list-pane">
@@ -867,30 +819,11 @@ function openManager() {
                         </div>
                     </div>
                     <div class="sf-reader-meta" id="sf_reader_meta"></div>
+                    <div class="sf-reader-tags sf-hidden" id="sf_reader_tags"></div>
                     <div class="sf-reader-body" id="sf_reader_body"></div>
                 </aside>
             </div>
             <div class="sf-modal-foot">
-                <button type="button" id="sf_foot_toggle" class="sf-foot-toggle" aria-expanded="false">
-                    <i class="fa-solid fa-sliders"></i><span>导出设置</span>
-                </button>
-                <div class="sf-foot-main">
-                    <label class="sf-foot-label">分卷
-                        <select id="sf_scope" class="text_pole"></select>
-                    </label>
-                    <div class="sf-foot-label sf-foot-range">
-                        <span>章节</span>
-                        第 <input id="sf_from_m" class="text_pole" type="number" min="0" placeholder="起" />
-                        至 <input id="sf_to_m" class="text_pole" type="number" min="0" placeholder="止" /> 章
-                        <button type="button" id="sf_range_all_m" class="menu_button sf-btn-sm">全部</button>
-                    </div>
-                    <label class="sf-foot-label">楼层标题
-                        <select id="sf_title_mode_m" class="text_pole"></select>
-                    </label>
-                </div>
-                <div class="sf-foot-act">
-                    <span id="sf_foot_hint" class="sf-foot-hint"></span>
-                </div>
                 <button type="button" id="sf_modal_export" class="menu_button sf-btn-primary">导出到聊天记录</button>
             </div>
         </div>
@@ -920,43 +853,7 @@ function openManager() {
         this.value = '';
         if (file) await importFile(file);
     });
-    $('#sf_scope').on('change', function () {
-        state.scope = String($(this).val() || '');
-        resetSelection();
-        renderDetail();
-        renderExportHint();
-    });
-    // 章节范围：输入时防抖，否则每敲一个数字都要重排几百行幕列表
-    const applyRange = () => {
-        state.mgrFrom = String($('#sf_from_m').val() || '');
-        state.mgrTo = String($('#sf_to_m').val() || '');
-        persistSettings();
-        renderRangeInputs();
-        resetSelection();
-        renderDetail();
-        renderPanelMeta();
-    };
-    $('#sf_from_m, #sf_to_m').on('change', applyRange);
-    $('#sf_from_m, #sf_to_m').on('input', function () {
-        clearTimeout(rangeTimer);
-        rangeTimer = setTimeout(applyRange, 400);
-    });
-    $('#sf_range_all_m').on('click', function () {
-        state.mgrFrom = '';
-        state.mgrTo = '';
-        persistSettings();
-        renderRangeInputs();
-        resetSelection();
-        renderDetail();
-        renderPanelMeta();
-    });
-    $('#sf_title_mode_m').on('change', function () {
-        state.mgrTitleMode = String($(this).val() || 'none');
-        persistSettings();
-        renderTitleModes();
-        renderScenes();
-    });
-    $('#sf_modal_export').on('click', () => runExport('mgr'));
+    $('#sf_modal_export').on('click', () => runExport());
 
     // 幕搜索 / 跳楼号（元素由 renderDetail 生成，绑定在那边）
     $('#sf_reader_toggle').on('click', function () {
@@ -978,27 +875,10 @@ function openManager() {
 
     bindReaderResize();
 
-    // 手机上把「导出设置」折起来，省出正文的地方
-    $('#sf_foot_toggle').on('click', function () {
-        const $foot = $('#sf_modal .sf-modal-foot');
-        const open = !$foot.hasClass('sf-foot-open');
-        $foot.toggleClass('sf-foot-open', open);
-        $(this).attr('aria-expanded', open ? 'true' : 'false');
-        // 展开导出设置时把正文收回去，不然中间只剩一行幕
-        if (open && state.readerOpen) {
-            state.readerOpen = false;
-            renderReader();
-        }
-    });
-
-    renderTitleModes();
-    renderRangeInputs();
     renderManager();
     // 每次打开都重新核一遍：那份聊天可能在别处被删了
     refreshBindings();
 }
-
-let rangeTimer = 0;
 
 function resetSelection() {
     state.sceneIndex = -1;
@@ -1010,7 +890,7 @@ function renderManager() {
     // 面板是 openManager 现搭的，开之前 renderBookSelect 还没地方写，必须在这里补一次
     renderBookSelect();
     renderBookList();
-    renderScopeSelect();
+    normalizeScope();
     renderBindingSelect();
     renderDetail();
     // 只读的书不给删，删也删不到（那是 LoreCodex 的库）
@@ -1081,27 +961,16 @@ function renderBookList() {
     });
 }
 
-function renderScopeSelect() {
-    const $scope = $('#sf_scope');
-    if (!$scope.length) return;
-    const vols = state.pack ? listVolumes(state.pack) : [];
+/** 分卷可能来自上一本书（换了书就没了），渲染前先清掉对不上的那个。 */
+function normalizeScope() {
+    if (!state.pack) return;
+    const vols = listVolumes(state.pack);
     if (state.scope && !vols.includes(state.scope)) state.scope = '';
-    const opts = ['<option value="">全部（整本书库）</option>']
-        .concat(vols.map((v) => `<option value="${esc(v)}"${v === state.scope ? ' selected' : ''}>${esc(v)}</option>`));
-    $scope.html(opts.join(''));
-    renderExportHint();
 }
 
-function renderExportHint() {
-    if (!state.pack) {
-        $('#sf_foot_hint').text('');
-        $('#sf_modal_export').prop('disabled', true);
-        return;
-    }
-    const picked = filterByChapter(flattenScenes(state.pack, state.scope, { withText: false }), state.mgrFrom, state.mgrTo);
-    const chars = picked.reduce((n, s) => n + (Number(s.chars) || 0), 0);
-    $('#sf_foot_hint').text(picked.length ? `将写入 ${picked.length} 层 · ${fmtChars(chars)}` : '该范围内没有幕');
-    $('#sf_modal_export').prop('disabled', !picked.length);
+/** 导出的两颗按钮（首页 / 管理面板）在没有书库时都点不动 */
+function syncExportButton() {
+    $('#sf_modal_export').prop('disabled', !state.pack);
 }
 
 /**
@@ -1163,6 +1032,7 @@ function renderDetail() {
         // 一本书都没有时，书库列表已经说了「还没有书库」，这里就别重复
         $d.html(state.corpora.length ? '<div class="sf-empty">选一本书，看结构和正文。</div>' : '');
         renderReader();
+        syncExportButton();
         return;
     }
     const report = structureReport(state.pack);
@@ -1172,7 +1042,7 @@ function renderDetail() {
     // 顺手记下「能导出的是哪几幕」——侧栏对照行、导出起点、按钮上限都要用，别再 flatten 一遍
     state.exportables = all.filter((s) => s.hasText);
     // 这份要正文：右栏正文面板和「建分支」按钮都靠它，所以只留这一份（带缓存）
-    const list = scopedScenes(state.pack, state.scope, state.mgrFrom, state.mgrTo, state.chapterOnly);
+    const list = scopedScenes(state.pack, state.scope, state.exportFrom, state.exportTo, state.chapterOnly);
     state.exportSet = list;
     if (state.sceneIndex >= list.length) resetSelection();
     const cfgName = state.pack.config?.name || state.pack.id;
@@ -1199,11 +1069,16 @@ function renderDetail() {
         return `<tr${attrs}><td>${esc(s.name)}</td><td>${s.arcs}</td><td>${s.scenes}</td><td>${fmtChars(s.chars)}</td></tr>`;
     }).join('');
 
-    const rangeHtml = (state.mgrFrom || state.mgrTo || state.chapterOnly)
+    const rangeHtml = (state.exportFrom || state.exportTo || state.scope || state.chapterOnly)
         ? `<div class="sf-scene-range">
-               ${state.chapterOnly
-                   ? `只看《${esc(state.chapterOnly)}》`
-                   : `只显示第 ${esc(state.mgrFrom || '1')}–${esc(state.mgrTo || '末')} 章`}
+               ${[
+                   state.scope ? `卷：${esc(state.scope)}` : '',
+                   state.chapterOnly
+                       ? `只看《${esc(state.chapterOnly)}》`
+                       : (state.exportFrom || state.exportTo
+                           ? `第 ${esc(state.exportFrom || '1')}–${esc(state.exportTo || '末')} 章`
+                           : ''),
+               ].filter(Boolean).join(' · ')}
                · 全书 ${all.length} 幕
                <button type="button" id="sf_scene_showall" class="sf-range-clear">显示全部</button>
            </div>`
@@ -1225,16 +1100,17 @@ function renderDetail() {
         </div>
         <details class="sf-fold"${state.foldOpen ? ' open' : ''}>
             <summary>结构详情 · 分卷明细</summary>
-            <table class="sf-table">
-                <thead><tr><th>卷</th><th>篇</th><th>幕</th><th>字数</th></tr></thead>
-                <tbody>${volRows || '<tr><td colspan="4">未识别到分卷</td></tr>'}</tbody>
-            </table>
+            <div class="sf-fold-scroll">
+                <table class="sf-table">
+                    <thead><tr><th>卷</th><th>篇</th><th>幕</th><th>字数</th></tr></thead>
+                    <tbody>${volRows || '<tr><td colspan="4">未识别到分卷</td></tr>'}</tbody>
+                </table>
+            </div>
         </details>
         <div class="sf-scene-bar">
             <div class="sf-scene-search">
                 <i class="fa-solid fa-magnifying-glass"></i>
-                <input id="sf_scene_q" class="text_pole" type="search" autocomplete="off" placeholder="搜标题 / 输楼层号跳转" value="${esc(state.sceneQuery)}" />
-                <span class="sf-scene-count" id="sf_scene_count"></span>
+                <input id="sf_scene_q" class="text_pole" type="search" autocomplete="off" placeholder="搜标题 / 标签 / 楼层号" value="${esc(state.sceneQuery)}" />
             </div>
             ${rangeHtml}
         </div>
@@ -1250,10 +1126,9 @@ function renderDetail() {
         if (!vol) return;
         state.scope = state.scope === vol ? '' : vol;
         state.foldOpen = true;
-        persistSettings();
-        renderScopeSelect();
         resetSelection();
         renderDetail();
+        renderPanelMeta();
     });
 
     $('#sf_adopt').on('click', adoptCurrent);
@@ -1263,11 +1138,11 @@ function renderDetail() {
         renderScenes();
     });
     $('#sf_scene_showall').on('click', function () {
-        state.mgrFrom = '';
-        state.mgrTo = '';
+        state.exportFrom = '';
+        state.exportTo = '';
+        state.scope = '';
         state.chapterOnly = '';
         persistSettings();
-        renderRangeInputs();
         resetSelection();
         renderDetail();
         renderPanelMeta();
@@ -1275,7 +1150,7 @@ function renderDetail() {
 
     renderScenes();
     renderReader();
-    renderExportHint();
+    syncExportButton();
 }
 
 /**
@@ -1311,7 +1186,6 @@ function renderScenes() {
     }
 
     const parts = [];
-    let shown = 0;
     let lastSeries = null;
     let lastArc = null;
     let arcBuf = [];
@@ -1349,7 +1223,6 @@ function renderScenes() {
             }
         }
 
-        shown += 1;
         const active = i === state.sceneIndex ? ' active' : '';
         const over = canBranch && !!s.text && floor === null;
         const branch = floor !== null
@@ -1359,23 +1232,20 @@ function renderScenes() {
         const exp = s.text
             ? `<button type="button" class="sf-scene-exp" data-i="${i}" title="导出第 1 幕到这一幕"><i class="fa-solid fa-file-export"></i></button>`
             : '';
-        // 章头已经写了章名：行里别再重复一遍
-        //   · 一章一幕且幕名就是章名 → 写「正文」
-        //   · 多幕章节里幕名带着同一个章号（第2章 起局）→ 去掉章号只留「起局」
-        const sameAsArc = arcKey && String(s.title || '') === arcKey;
-        const arcCount = (arcStat.get(arcKey) || {}).count || 1;
-        const sameChapNo = s.chapNum != null && chapterNumberOf(s.title) === s.chapNum;
-        let rowTitle = String(s.title || '');
-        if (sameAsArc) {
-            rowTitle = arcCount === 1 ? '正文' : (bareTitle(s.title) || '正文');
-        } else if (arcKey && sameChapNo) {
-            rowTitle = bareTitle(s.title) || rowTitle;
-        }
+        // 章头已经写了章名：行里别再重复一遍章号。
+        // 有幕名 → 幕名（去掉重复的章号）；没幕名 → 章名，一章多幕补序号「章名 2」。
+        const rowTitle = sceneLabel(s);
+        // 标签来自 LoreCodex 的 tone_tags：显示出来，搜索框也认
+        const tags = Array.isArray(s.tags) ? s.tags.slice(0, 2) : [];
+        const tagsHtml = tags.length
+            ? `<span class="sf-scene-tags">${tags.map((t) => `<span class="sf-scene-tag">${esc(t)}</span>`).join('')}</span>`
+            : '';
         arcBuf.push({
             chars: s.chars,
-            html: `<div class="sf-scene${active}${over ? ' is-over' : ''}" data-i="${i}" role="button" tabindex="0">
+            html: `<div class="sf-scene${active}${over ? ' is-over' : ''}" data-i="${i}" role="button" tabindex="0" title="${esc(rowTitle)}">
                 <span class="sf-scene-no">${no}</span>
                 <span class="sf-scene-title">${esc(rowTitle)}</span>
+                ${tagsHtml}
                 <span class="sf-scene-acts">${branch}${exp}</span>
                 <span class="sf-scene-meta">${fmtChars(s.chars)}</span>
             </div>`,
@@ -1390,7 +1260,6 @@ function renderScenes() {
     } else {
         $box.html(parts.join(''));
     }
-    $('#sf_scene_count').text(q ? `${shown} / ${list.length} 幕` : `${list.length} 幕`);
     $box.find('.sf-scene').on('click', function () {
         selectScene(Number($(this).data('i')));
     });
@@ -1421,20 +1290,22 @@ function chapterQueryNumber(q) {
     return Number.isFinite(n) && n > 0 ? n : null;
 }
 
-/** 一条幕行要不要留下（搜索框那套规则） */
+/** 一条幕行要不要留下（搜索框那套规则：幕名 / 章名 / 卷名 / 标签 / 幕号 / 楼层号） */
 function sceneHit(s, no, floor, ctx) {
     const { q, qLower, chapQuery, numeric } = ctx;
+    const inTags = Array.isArray(s.tags) && s.tags.some((t) => String(t || '').toLowerCase().includes(qLower));
     // 「第5章」：按章号筛，只留这一章的幕
     if (chapQuery !== null) {
         if (Number(s.chapNum) === chapQuery) return true;
-        return String(s.title || '').toLowerCase().includes(qLower);
+        return String(s.title || '').toLowerCase().includes(qLower) || inTags;
     }
     if (numeric) {
         return String(no) === q || String(no).startsWith(q) || (floor !== null && String(floor) === q);
     }
     return String(s.title || '').toLowerCase().includes(qLower)
         || String(s.arcTitle || '').toLowerCase().includes(qLower)
-        || String(s.series || '').toLowerCase().includes(qLower);
+        || String(s.series || '').toLowerCase().includes(qLower)
+        || inTags;
 }
 
 /** 选中一幕：只更新高亮和右侧正文，不重排列表（否则手机上一刷新就跳回顶部）。 */
@@ -1475,19 +1346,23 @@ function renderReader() {
     $r[0].style.height = mobile && open && state.readerHeight ? `${state.readerHeight}px` : '';
     const curSi = sceneIndexOf(cur, state.sceneIndex);
     const curFloor = cur ? floorOfSceneIndex(curSi) : null;
+    const curName = cur ? sceneLabel(cur, { full: true }) : '';
     $('#sf_reader_no').text(cur ? `第 ${curSi + 1} 幕` : '正文预览');
-    $('#sf_reader_name').text(cur ? cur.title : '还没选幕');
+    $('#sf_reader_name').text(cur ? curName : '还没选幕');
     $('#sf_reader_meta').text(cur
         ? [cur.series, cur.arcTitle && cur.arcTitle !== cur.title ? cur.arcTitle : '', fmtChars(cur.chars),
             curFloor !== null ? `第 ${curFloor} 楼` : ''].filter(Boolean).join(' · ')
         : '').toggleClass('is-empty', !cur);
+    $('#sf_reader_tags').html(cur && Array.isArray(cur.tags) && cur.tags.length
+        ? cur.tags.map((t) => `<span class="sf-scene-tag">${esc(t)}</span>`).join('')
+        : '').toggleClass('sf-hidden', !(cur && Array.isArray(cur.tags) && cur.tags.length));
     $('#sf_reader_body').text(cur ? cur.text : '点任意一幕，正文显示在这里。').toggleClass('is-empty', !cur);
     $('#sf_prev').prop('disabled', !cur || state.sceneIndex <= 0);
     $('#sf_next').prop('disabled', !cur || state.sceneIndex >= list.length - 1);
     const canBranch = !!state.binding && !state.binding.gone && !!cur && !!cur.text && curFloor !== null;
     $('#sf_reader_exp')
         .toggleClass('sf-hidden', !(cur && cur.text))
-        .attr('title', cur ? `导出第 1 幕到「${cur.title}」` : '导出到这一幕');
+        .attr('title', cur ? `导出第 1 幕到「${curName}」` : '导出到这一幕');
     $('#sf_reader_branch')
         .toggleClass('sf-hidden', !canBranch)
         .attr('title', canBranch ? `在第 ${curFloor} 楼新建分支` : '新建分支');
@@ -2530,19 +2405,11 @@ async function exportScenes({ scenes, titleMode, label, bind, offset = 0, openAf
     }
 }
 
-/** 侧栏 / 管理器底部那颗「导出到聊天记录」：按当前分卷 + 章节范围导出 */
 /**
  * 导出到聊天记录。
- * surface = 'panel'（首页抽屉）| 'mgr'（书库管理面板）—— 两处各用各的章节范围、
- * 楼层标题和分卷，互不串味：首页不认管理面板选的分卷，管理面板也不认首页的范围。
+ * 首页和管理面板都只留这一颗按钮，范围 / 分卷 / 楼层标题全在确认页里选。
  */
-async function runExport(surface = 'panel') {
-    const mgr = surface === 'mgr';
-    const scope = mgr ? state.scope : '';
-    const from = mgr ? state.mgrFrom : state.exportFrom;
-    const to = mgr ? state.mgrTo : state.exportTo;
-    const mode = mgr ? state.mgrTitleMode : state.titleMode;
-
+async function runExport() {
     if (!state.corpusId) {
         toast('warning', '请先选择书库。');
         return;
@@ -2553,7 +2420,19 @@ async function runExport(surface = 'panel') {
         toast('warning', '书库读取失败，刷新页面再试。');
         return;
     }
-    const scenes = filterByChapter(flattenScenes(pack, scope), from, to).filter((s) => s.text);
+    // 兜底读出来的书也记到 state 上：导出后写绑定要拿它算「能导出几幕」
+    state.pack = pack;
+    const picked = await openExportDialog(pack);
+    if (!picked) return;
+
+    // 确认页里选的设置就是新的导出设置，两边（首页 / 管理面板）共用
+    state.scope = picked.scope;
+    state.exportFrom = picked.from;
+    state.exportTo = picked.to;
+    state.titleMode = picked.titleMode;
+    persistSettings();
+
+    const scenes = filterByChapter(flattenScenes(pack, picked.scope), picked.from, picked.to).filter((s) => s.text);
     if (!scenes.length) {
         toast('warning', '这个范围内没有可导出的幕。');
         return;
@@ -2565,23 +2444,173 @@ async function runExport(surface = 'panel') {
     const bind = start >= 0;
     const offset = bind ? start : 0;
     const label = bind
-        ? bindingsLib.rangeLabel(offset + 1, offset + scenes.length, all.length, sceneDisplayName(scenes[scenes.length - 1], mode))
+        ? bindingsLib.rangeLabel(offset + 1, offset + scenes.length, all.length, sceneDisplayName(scenes[scenes.length - 1], picked.titleMode))
         : '';
-    const scopeText = [
-        scope ? `卷：${scope}` : '',
-        from || to ? `第 ${from || '1'}–${to || '末'} 章` : '',
-    ].filter(Boolean).join(' · ');
-    const rangeText = label === '全部'
-        ? `导出全部 ${scenes.length} 幕？`
-        : `导出 ${scopeText || '当前范围'}（第 ${offset + 1}–${offset + scenes.length} 幕）？`;
 
-    const picked = await confirmExport({ scenes, label, rangeText, bind, offset, total: all.length, titleMode: mode });
-    if (!picked) return;
-    if (mgr) state.mgrTitleMode = picked.titleMode;
-    else state.titleMode = picked.titleMode;
-    persistSettings();
-    renderTitleModes();
+    // 确认页里选的设置已经写回 state：侧栏那行数字、管理面板的列表都跟着换
+    renderPanelMeta();
+    if ($('#sf_modal').length) renderDetail();
     await exportScenes({ scenes, titleMode: picked.titleMode, label, bind, offset, openAfter: true });
+}
+
+/**
+ * 导出确认页：分卷 / 章节范围 / 楼层标题 / 预览，全在这一页里定。
+ *
+ * 以前这些散在首页抽屉和管理面板页脚，两处各存一套、还常常对不上；现在只有一个入口，
+ * 首页和管理面板点开的都是它。改完点「导出」才写回设置。
+ * 返回 { scope, from, to, titleMode } 或 null（取消）。
+ */
+function openExportDialog(packArg = null) {
+    return new Promise((resolve) => {
+        const ctx = ctxOf();
+        const chid = ctx.characterId;
+        const char = chid === undefined || chid === null || chid === '' ? null : ctx.characters?.[chid];
+        if (!char) {
+            toast('warning', '请先打开一张角色卡，再导出幕到聊天记录。');
+            resolve(null);
+            return;
+        }
+        const pack = packArg || state.pack;
+        if (!pack) {
+            toast('warning', '书库还没读完，稍等一下再试。');
+            resolve(null);
+            return;
+        }
+
+        const charName = String(char.name || ctx.name2 || 'Character');
+        const vols = listVolumes(pack);
+        const all = exportableList(pack);
+        const draft = {
+            scope: state.scope,
+            from: state.exportFrom,
+            to: state.exportTo,
+            mode: state.titleMode,
+        };
+        const volOpts = ['<option value="">全部（整本书库）</option>']
+            .concat(vols.map((v) => `<option value="${esc(v)}"${v === draft.scope ? ' selected' : ''}>${esc(v)}</option>`))
+            .join('');
+        const radios = TITLE_MODES
+            .map((m) => `<label class="sf-radio"><input type="radio" name="sf_exp_title" value="${esc(m.id)}"${m.id === draft.mode ? ' checked' : ''} /><span>${esc(m.name)}</span></label>`)
+            .join('');
+
+        let done = false;
+        let timer = 0;
+        const finish = (val) => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            $('#sf_export_dlg').remove();
+            $('body').removeClass('sf-dlg-open');
+            resolve(val);
+        };
+
+        $('#sf_export_dlg').remove();
+        $('body').addClass('sf-dlg-open').append(`
+        <div id="sf_export_dlg" class="sf-modal sf-dlg">
+            <div class="sf-modal-box sf-dlg-box sf-exp-box">
+                <div class="sf-modal-head">
+                    <b>导出到聊天记录</b>
+                    ${closeBtn('sf_exp_close', '取消')}
+                </div>
+                <div class="sf-dlg-body">
+                    <div class="sf-kv"><span>书库</span><b class="sf-kv-wrap">${esc(bookNameNow())}</b></div>
+                    <div class="sf-kv"><span>角色卡</span><b>${esc(charName)}</b></div>
+                    <div class="sf-dlg-sec">导出范围</div>
+                    <label class="sf-exp-field">分卷
+                        <select id="sf_exp_scope" class="text_pole">${volOpts}</select>
+                    </label>
+                    <div class="sf-exp-field">
+                        <span>章节</span>
+                        <div class="sf-exp-range">
+                            第 <input id="sf_exp_from" class="text_pole" type="number" min="0" step="1" placeholder="起" value="${esc(draft.from)}" />
+                            至 <input id="sf_exp_to" class="text_pole" type="number" min="0" step="1" placeholder="止" value="${esc(draft.to)}" /> 章
+                            <button type="button" id="sf_exp_all" class="menu_button sf-btn-sm">全部</button>
+                        </div>
+                    </div>
+                    <div class="sf-dlg-sec">楼层标题</div>
+                    <div class="sf-radios">${radios}</div>
+                    <div class="sf-dlg-sec">预览</div>
+                    <div class="sf-kv"><span>范围</span><b class="sf-kv-wrap" id="sf_exp_span"></b></div>
+                    <div class="sf-kv"><span>将写入</span><b id="sf_exp_count"></b></div>
+                    <div class="sf-kv"><span>新文件</span><b class="sf-kv-wrap" id="sf_exp_file"></b></div>
+                    <div id="sf_exp_note" class="sf-dlg-note"></div>
+                </div>
+                <div class="sf-dlg-foot">
+                    <button type="button" id="sf_exp_cancel" class="menu_button">取消</button>
+                    <button type="button" id="sf_exp_ok" class="menu_button sf-btn-primary">导出</button>
+                </div>
+            </div>
+        </div>`);
+
+        /** 把输入框里的值读回 draft（只留数字，空 = 不限） */
+        const readDraft = () => {
+            draft.scope = String($('#sf_exp_scope').val() || '');
+            draft.from = String($('#sf_exp_from').val() || '').replace(/[^0-9]/g, '');
+            draft.to = String($('#sf_exp_to').val() || '').replace(/[^0-9]/g, '');
+            const m = $('#sf_export_dlg input[name="sf_exp_title"]:checked').val();
+            if (TITLE_MODES.some((x) => x.id === m)) draft.mode = m;
+        };
+
+        /** 预览：范围、层数、字数、文件名、绑不绑定，全在这里算一遍 */
+        const paint = () => {
+            readDraft();
+            let f = Number(draft.from) || 0;
+            let t = Number(draft.to) || 0;
+            if (f && t && f > t) [f, t] = [t, f];   // 起止写反了也不拦，按小的到大的算
+            const picked = filterByChapter(flattenScenes(pack, draft.scope, { withText: false }), f, t)
+                .filter((s) => s.hasText);
+            const chars = picked.reduce((n, s) => n + (Number(s.chars) || 0), 0);
+            const start = picked.length ? indexOfScene(all, picked[0]) : -1;
+            const label = picked.length && start >= 0
+                ? bindingsLib.rangeLabel(start + 1, start + picked.length, all.length, sceneDisplayName(picked[picked.length - 1], draft.mode))
+                : '';
+
+            const scopeText = [draft.scope || '全书', f || t ? `第 ${f || '1'}–${t || '末'} 章` : '全部章节'].join(' · ');
+            $('#sf_exp_span').text(picked.length
+                ? `${scopeText} · 第 ${start + 1}–${start + picked.length} 幕 / 全书 ${all.length} 幕`
+                : `${scopeText} · 没有可导出的幕`);
+            $('#sf_exp_count').text(picked.length ? `${picked.length} 层 · ${fmtChars(chars)}` : '—');
+            $('#sf_exp_file').text(picked.length ? bindingsLib.exportFileName(bookNameNow(), label, humanizedDateTime(Date.now())) : '—');
+            $('#sf_exp_note')
+                .text(picked.length
+                    ? (start >= 0
+                        ? `导出后自动绑给这本书（起始第 ${start + 1} 幕），并切到这份新聊天。`
+                        : '找不到这一段在整本书里的位置，导完不会绑定成对照表。')
+                    : '换个分卷或清掉章节范围再试。')
+                .toggleClass('is-warn', !picked.length || start < 0);
+            $('#sf_exp_ok').prop('disabled', !picked.length);
+        };
+
+        paint();
+        $('#sf_exp_scope').on('change', paint);
+        $('#sf_exp_all').on('click', () => {
+            $('#sf_exp_from').val('');
+            $('#sf_exp_to').val('');
+            paint();
+        });
+        // 敲数字时防抖：整本书拍一遍虽然快，也没必要每一下都算
+        $('#sf_exp_from, #sf_exp_to').on('input', () => {
+            clearTimeout(timer);
+            timer = setTimeout(paint, 180);
+        });
+        $('#sf_exp_from, #sf_exp_to').on('change', paint);
+        $('#sf_export_dlg').on('change', 'input[name="sf_exp_title"]', paint);
+
+        $('#sf_exp_close, #sf_exp_cancel').on('click', () => finish(null));
+        $('#sf_export_dlg').on('click', function (e) { if (e.target.id === 'sf_export_dlg') finish(null); });
+        $('#sf_exp_ok').on('click', () => {
+            readDraft();
+            let f = Number(draft.from) || 0;
+            let t = Number(draft.to) || 0;
+            if (f && t && f > t) [f, t] = [t, f];
+            finish({
+                scope: draft.scope,
+                from: f ? String(f) : '',
+                to: t ? String(t) : '',
+                titleMode: draft.mode,
+            });
+        });
+    });
 }
 
 /**
@@ -2614,15 +2643,14 @@ async function exportUpTo(scene) {
         toast('warning', '这一幕之前没有可导出的幕。');
         return;
     }
-    const label = bindingsLib.rangeLabel(1, scenes.length, all.length, sceneDisplayName(scenes[scenes.length - 1], state.mgrTitleMode));
+    const label = bindingsLib.rangeLabel(1, scenes.length, all.length, sceneDisplayName(scenes[scenes.length - 1], state.titleMode));
     const rangeText = label === '全部'
         ? `导出全部 ${scenes.length} 幕？`
         : `导出第 1 – ${scenes.length} 幕？`;
-    const picked = await confirmExport({ scenes, label, rangeText, bind: true, offset: 0, total: all.length, titleMode: state.mgrTitleMode });
+    const picked = await confirmExport({ scenes, label, rangeText, bind: true, offset: 0, total: all.length, titleMode: state.titleMode });
     if (!picked) return;
-    state.mgrTitleMode = picked.titleMode;
+    state.titleMode = picked.titleMode;
     persistSettings();
-    renderTitleModes();
     await exportScenes({ scenes, titleMode: picked.titleMode, label, bind: true, offset: 0, openAfter: true });
 }
 
@@ -2631,7 +2659,7 @@ async function exportUpTo(scene) {
  * 楼层标题三档默认取当前设置；在这里改了会写回设置，免得两处对不上。
  * 返回 { titleMode } 或 null（取消）。
  */
-function confirmExport({ scenes, label, rangeText, bind, offset = 0, total = 0, titleMode = state.mgrTitleMode }) {
+function confirmExport({ scenes, label, rangeText, bind, offset = 0, total = 0, titleMode = state.titleMode }) {
     return new Promise((resolve) => {
         const ctx = ctxOf();
         const chid = ctx.characterId;
