@@ -15,6 +15,8 @@
     --sf-accent-fg: #ffffff;
     --sf-danger: var(--SmartThemeEmColor, #e05555);
     --sf-warn: #d99a2b;
+    /* 「跳过」那个按钮的色。默认就是琥珀，但 paper 主题得换（见下面那个覆盖） */
+    --sf-skip: var(--sf-warn);
     --sf-ok: #2e9e5b;
     --sf-radius: 12px;
     --sf-radius-sm: 8px;
@@ -55,6 +57,9 @@ body[data-sf-theme="paper"] {
     --sf-accent-fg: #fffaf3;
     --sf-danger: #b3402f;
     --sf-warn: #a8701a;
+    /* paper 的主色是棕橙 #b0703a，琥珀 #a8701a 跟它几乎分不出来 —— 两个按钮会变成
+       一个颜色。这个主题里「跳过」改用青灰，跟主色、危险色（砖红）都拉得开 */
+    --sf-skip: #3f6b7a;
     --sf-ok: #3f7a4a;
     --sf-shadow: 0 18px 50px rgba(70, 52, 28, 0.22);
     --sf-overlay: rgba(48, 38, 24, 0.42);
@@ -2814,7 +2819,8 @@ body.sf-dlg-open {
 .sf-dock-title {
     font-size: 0.82em;
     letter-spacing: 0.06em;
-    text-transform: uppercase;
+    /* 原来这里有 text-transform: uppercase —— 对中文没作用，但标题位现在兼作倒计时，
+       会把「12s 后自动跳过」变成「12S 后自动跳过」，去掉 */
     opacity: 0.7;
     /* 右边三个按钮是刚需，标题可以让位 —— 窄屏上宁可把「并发执行」挤掉也别换行 */
     flex: 0 1 auto;
@@ -2894,6 +2900,9 @@ body.sf-dlg-open {
     text-align: right;
 }
 
+/* 重试 / 跳过 / 停止：形状、内边距、底色、圆角完全一样，只靠边框和字色区分。
+   以前「停止」是描边彩色、「重试/跳过」是灰底黑字，一眼看过去像两套控件，
+   而且常驻在标题右边时轻重不分 —— 三个都是同一层级的动作。 */
 .sf-dock-retry,
 .sf-dock-act,
 .sf-dock-stop {
@@ -2911,42 +2920,38 @@ body.sf-dlg-open {
     display: none !important;
 }
 
+/* 重试 = 主色（把这一项再跑一遍，是「推进」）。行内那个「重试」也算同一个动作，
+   所以用同一个颜色 —— 不然同一个词两副面孔，用户还得猜它们是不是一回事。 */
+.sf-dock-act[data-act="retry"],
+.sf-dock-retry {
+    color: var(--sf-accent);
+    border-color: color-mix(in srgb, var(--sf-accent) 55%, transparent);
+}
+
+/* 跳过 = 琥珀（本轮不要了，但不是出错，所以不用红） */
+.sf-dock-act[data-act="skip"] {
+    color: var(--sf-skip);
+    border-color: color-mix(in srgb, var(--sf-skip) 55%, transparent);
+}
+
+/* 停止 = 危险色 */
+.sf-dock-stop {
+    color: var(--sf-danger);
+    border-color: color-mix(in srgb, var(--sf-danger) 55%, transparent);
+}
+
+/* 悬停只加底色，不动边框色 —— 否则三个按钮一悬停就都变成同一个颜色，
+   刚建立起来的「谁是什么色」又没了 */
 .sf-dock-retry:hover:not(:disabled),
 .sf-dock-act:hover:not(:disabled),
 .sf-dock-stop:hover {
     background: var(--sf-surface-hi);
-    border-color: var(--sf-accent);
 }
 
 .sf-dock-retry:disabled,
 .sf-dock-act:disabled {
     opacity: 0.38;
     cursor: not-allowed;
-}
-
-.sf-dock-stop {
-    color: var(--sf-danger);
-    border-color: color-mix(in srgb, var(--sf-danger) 55%, transparent);
-}
-
-.sf-dock-actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-top: 4px;
-    padding-top: 6px;
-    border-top: 1px solid var(--sf-line);
-}
-
-.sf-dock-actions[hidden] {
-    display: none !important;
-}
-
-.sf-dock-count {
-    flex: 1 1 auto;
-    font-size: 0.8em;
-    opacity: 0.8;
-    min-width: 0;
 }
 
 @media (max-width: 600px) {
@@ -3000,13 +3005,5 @@ body.sf-dlg-open {
     .sf-dock-act,
     .sf-dock-stop {
         padding: 2px 7px;
-    }
-
-    .sf-dock-actions {
-        flex-wrap: wrap;
-    }
-
-    .sf-dock-count {
-        flex-basis: 100%;
     }
 }
