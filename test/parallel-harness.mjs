@@ -74,10 +74,29 @@ ctx.substituteParams = (s) => String(s)
 globalThis.window = { SillyTavern: { getContext: () => ctx } };
 /**
  * 真实 LoreCodex 的「上次检索结果」面板（`#lorecodex_last_preview`，它 index.js:819）。
- * 正常收尾的每一条路都会更新它，**abort 那条路不会** —— 我们就是靠这个分辨
- * 「撞了上限」和「没命中」，所以测试台也得有它，否则验的还是旧的时间判据。
+ * 正常收尾的每一条路都会重写它，**abort 那条路不会** —— 我们就是靠「这一趟有没有写过」
+ * 分辨「撞了上限」和「没命中」。
+ *
+ * 注意判据是**写过没有**，不是「内容变没变」：`box.html(...)` 每次都重建子节点，
+ * 所以哪怕两次「跳过注入」渲染出一模一样的 HTML 也算写过。测试台照这个语义来 ——
+ * 用假的 MutationObserver 记「被写过」，而不是比字符串。
  */
-const preview = { html: '' };
+const previewEl = { html: '' };
+const moList = [];
+class FakeMutationObserver {
+    constructor(cb) { this.cb = cb; this.targets = []; }
+    observe(el) { this.targets.push(el); moList.push(this); }
+    disconnect() { this.targets = []; }
+    static fire(el) {
+        for (const mo of moList) if (mo.targets.includes(el)) mo.cb([{ type: 'childList' }], mo);
+    }
+}
+globalThis.MutationObserver = FakeMutationObserver;
+/** 假 LoreCodex 写结果面板。哪怕内容一样也算写过（跟 jQuery 的 .html() 一致） */
+function writePreview(html) {
+    previewEl.html = html;
+    FakeMutationObserver.fire(previewEl);
+}
 globalThis.document = {
     getElementById: (id) => (id === 'send_textarea' ? { value: textarea } : null),
     // 真实 LoreCodex 用 .lorecodex-progress 标记「翻书那一趟还在跑」（startRetrievalProgress
@@ -86,9 +105,7 @@ globalThis.document = {
     // 自己把 lc.progressBar 置 true。
     querySelector: (sel) => {
         if (sel === '.lorecodex-progress') return lc.progressBar ? { sel } : null;
-        if (sel === '#lorecodex_last_preview') {
-            return { get innerHTML() { return preview.html; } };
-        }
+        if (sel === '#lorecodex_last_preview') return previewEl;
         return null;
     },
 };
@@ -160,16 +177,16 @@ async function runLoreRetrieval(chatArg, tag) {
             // 真没命中：槽位也是空的，但**结果面板会写「跳过注入」** —— 这是两者的分界
             lc.injected = '';
             setSlot('');
-            preview.html = '<span class="lorecodex-pill skip">跳过注入</span>';
+            writePreview('<span class="lorecodex-pill skip">跳过注入</span>');
             lc.log.push({ t: rel(), fn: 'retrieval', phase: 'no-hit', tag });
             return;
         }
         lc.injected = `LORE(${hit?.mes || ''})`;
         setSlot(lc.injected);
         // 正常收尾都会更新结果面板（命中 / 没命中都更新，见它 index.js:819-825）
-        preview.html = lc.injected
+        writePreview(lc.injected
             ? `<span class="lorecodex-pill hit">命中</span>${lc.injected}`
-            : '<span class="lorecodex-pill skip">跳过注入</span>';
+            : '<span class="lorecodex-pill skip">跳过注入</span>');
         lc.log.push({ t: rel(), fn: 'retrieval', phase: 'injected', tag, value: lc.injected });
     } finally { lc.running = false; lc.activeAbort = null; }
 }
@@ -247,7 +264,7 @@ async function reset() {
     lc.hang = false; lc.progressBar = false;
     lc.silent = false; lc.noHit = false; lc.onRetrieval = null;
     ctx.extensionPrompts = {};
-    preview.html = '';
+    previewEl.html = ''; moList.length = 0;
     db.messageIndex = -1; db.rendered.length = 0; db.recallMs = 0; db.plotMs = 0; db.plotDoneAt = 0; db.lenAtPlotEnd = -1;
     state.last = null;
     ctx.extensionSettings.st_tree_lore.loreSenseEnabled = false;
@@ -557,13 +574,12 @@ test('预算探测', 'P3 未知预算下长检索照样算成功（不误杀）'
     sf.__setLoreBudgetForTest(0);
 });
 
-test('预算探测', 'P4 撞了 90 秒 + 槽位空 + 结果面板没动 → 必须判失败（哪怕读不到预算）', async () => {
+test('预算探测', 'P4 撞了 90 秒 + 槽位空 + 面板没被写过 → 必须判失败（哪怕读不到预算）', async () => {
     sf.__setLoreBudgetForTest(0);          // 模拟「读不到预算」
     ctx.extensionPrompts = {};
-    preview.html = '上次的结果';
-    // 面板没动 = 它压根没走到收尾（abort 分支在写 snapshot 之前就 return 了）
-    const msg = sf.__silentTimeoutForTest(90000, '上次的结果');
-    ok(msg, '90 秒 + 槽位空 + 面板没动，必须认出来 —— 这跟读没读到预算无关');
+    // 没写过 = 它压根没走到收尾（abort 分支在写 snapshot 之前就 return 了）
+    const msg = sf.__silentTimeoutForTest(90000, false);
+    ok(msg, '90 秒 + 槽位空 + 面板没被写过，必须认出来 —— 这跟读没读到预算无关');
     ok(/没有典籍/.test(msg), `原因要写清楚，实际：${msg}`);
     sf.__setLoreBudgetForTest(0);
     delete ctx.extensionPrompts;
@@ -572,10 +588,9 @@ test('预算探测', 'P4 撞了 90 秒 + 槽位空 + 结果面板没动 → 必�
 test('预算探测', 'P7 面板被写过（「跳过注入」也算写过）→ 是真没命中，不许判超时', async () => {
     sf.__setLoreBudgetForTest(0);          // 故意用「读不到预算」，证明这条不靠时间
     ctx.extensionPrompts = {};
-    preview.html = '<span class="lorecodex-pill skip">跳过注入</span>';
-    eq(sf.__silentTimeoutForTest(90000, '上次的结果'), '',
-        '面板变了 = 它写回了本次结果（哪怕是「跳过注入」）→ 真没命中');
-    eq(sf.__silentTimeoutForTest(600000, '上次的结果'), '', '跑再久也一样');
+    eq(sf.__silentTimeoutForTest(90000, true), '',
+        '写过 = 它写回了本次结果（哪怕是「跳过注入」）→ 真没命中，不是超时');
+    eq(sf.__silentTimeoutForTest(600000, true), '', '跑再久也一样');
     sf.__setLoreBudgetForTest(0);
     delete ctx.extensionPrompts;
 });
@@ -596,9 +611,8 @@ test('预算探测', 'P6 短跑 + 槽位空 → 不当超时（没命中而已�
     eq(sf.__silentTimeoutForTest(30000), '', '30 秒没命中不是超时');
     eq(sf.__silentTimeoutForTest(87000), '', '时间兜底放宽到 3 分钟了，87 秒更不算');
     ok(sf.__silentTimeoutForTest(180000), '到时间兜底才算');
-    // 几秒就返回的：多半是「没输入 / 被停用」，它压根没跑起来
-    preview.html = '上次的结果';
-    eq(sf.__silentTimeoutForTest(1200, '上次的结果'), '', '1.2 秒的空槽位不是超时');
+    // 几秒就返回的：多半是「没输入 / 被停用」，它压根没跑起来 —— 就算面板没写过也不判
+    eq(sf.__silentTimeoutForTest(1200, false), '', '1.2 秒的空槽位不是超时');
     sf.__setLoreBudgetForTest(0);
     delete ctx.extensionPrompts;
 });
@@ -790,6 +804,34 @@ test('异常场景', 'E11 进度条还在（翻书那趟真的还在跑）→ �
     eq(settledEarly, false, '进度条还在的时候不该有结论');
     sf.skipNow();               // 别真等 3 分钟
     await Promise.race([p, sleep(3000)]);
+});
+
+test('异常场景', 'E13 连续两轮「跳过注入」、面板 HTML 一模一样 → 都不许判失败', async () => {
+    await reset(); primePrevTurn();
+    const real = globalThis.performance;
+    let clock = 0;
+    globalThis.performance = { now: () => clock };
+    lc.noHit = true;
+    // 两轮都跑 60 秒、都写「跳过注入」，渲染出来的 HTML 一个字都不差。
+    // 如果判据是「比 innerHTML 前后差」，第二轮就会被当成「没写过」→ 假失败。
+    // 真实代码里那行摘要是 `${took_ms}ms · ${turns}轮`，服务端不给这两个数时确实会一模一样。
+    lc.onRetrieval = () => { clock += 60000; };
+    try {
+        const runs = [];
+        for (const text of ['第一轮没命中', '第二轮也没命中']) {
+            const evs = [];
+            const off = sf.onEvent((e) => evs.push(e));
+            await sendTurn({ text });
+            off();
+            runs.push(evs.find((e) => e.kind === 'lore-first'));
+        }
+        eq(previewEl.html, '<span class="lorecodex-pill skip">跳过注入</span>', '两轮写的是同一份 HTML');
+        eq(runs[0].ok, true, '第一轮：跳过注入不是失败');
+        eq(runs[1].ok, true, '第二轮：内容一样也照样算「写过」，不能判失败');
+        eq(runs[1].err, '', '不该有任何失败原因');
+    } finally {
+        globalThis.performance = real;
+    }
 });
 
 test('异常场景', 'E12 面板被写过 → 慢检索也算成功，不许误杀', async () => {
