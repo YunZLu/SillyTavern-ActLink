@@ -2816,6 +2816,12 @@ body.sf-dlg-open {
     letter-spacing: 0.06em;
     text-transform: uppercase;
     opacity: 0.7;
+    /* 右边三个按钮是刚需，标题可以让位 —— 窄屏上宁可把「并发执行」挤掉也别换行 */
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 /* 常驻工具条：重试 / 跳过 / 停止，挤在标题右边一行 */
