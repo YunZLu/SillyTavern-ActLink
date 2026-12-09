@@ -445,7 +445,7 @@ globalThis.toastr = {
     warning(msg) { if (/LoreCodex/i.test(String(msg))) lc.toasts.push(String(msg)); },
 };
 
-const lc = { calls: 0, toasts: [], failPlan: [], log: [], onCall: null, silent: false, hang: false };
+const lc = { calls: 0, toasts: [], failPlan: [], log: [], onCall: null, silent: false, hang: false, failThenHang: false };
 
 /** 假 LoreCodex：按 failPlan 决定这一趟成不成；失败时跟真的一样自己 catch + toastr */
 async function fakeInterceptor(chatArg, _cs, _abort, type) {
@@ -463,6 +463,8 @@ async function fakeInterceptor(chatArg, _cs, _abort, type) {
         prompt.lorecodex_context = { value: '' };
         globalThis.toastr.warning(`LoreCodex 检索失败: 模拟第 ${n} 次失败`);
         lc.log.push({ n, phase: 'fail' });
+        // 报完错不返回：真实里是 allSettled 的另一趟（LoreSense）还挂着
+        if (lc.failThenHang) await new Promise(() => {});
         return;
     }
     // 静默超时那一路：跟真的一样，只把槽位清空，一句提示都不留
@@ -488,7 +490,7 @@ function resetLore() {
     prompt = {};
     ctx.extensionPrompts = prompt;
     lc.calls = 0; lc.toasts.length = 0; lc.log.length = 0; lc.failPlan = [];
-    lc.onCall = null; lc.silent = false; lc.hang = false;
+    lc.onCall = null; lc.silent = false; lc.hang = false; lc.failThenHang = false;
     state.last = null;
     emitter.events?.clear?.();
 }
@@ -840,6 +842,26 @@ test('B 壳内重试', 'B17 没有进度条时不要乱掐（会白起一趟新�
     } finally {
         globalThis.document.querySelector = () => null;
     }
+});
+
+test('B 壳内重试', 'B18 它弹了「检索失败」但拦截器不返回 → 当场记失败，不等它', async () => {
+    resetLore();
+    lc.failPlan = ['fail'];
+    lc.failThenHang = true;   // 报完错卡住：真实里是 allSettled 的另一趟还挂着
+    const events = [];
+    const off = onEvent((e) => events.push(e));
+    setDecider(async () => 'skip');
+    setEnabled(true);
+    const r = await sendTurn({ text: '报错了但卡住' });
+    off();
+
+    const failed = events.find((e) => e.kind === 'lore-failed');
+    ok(!!failed, '听到 toastr 就该立刻报失败，不能等拦截器');
+    ok(/检索失败/.test(String(failed.err || '')), `失败原因要带上：${failed.err}`);
+    const first = events.find((e) => e.kind === 'lore-first');
+    ok(!!first, '首趟也要有结论');
+    eq(first.ok, false, '首趟结果必须是失败');
+    eq(r.promptValue, '', '本轮没有典籍');
 });
 
 // =====================================================================

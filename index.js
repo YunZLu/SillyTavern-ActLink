@@ -23,7 +23,7 @@ import { flattenScenes, filterByChapter, listVolumes, sceneLabel, sceneText } fr
 const ctxOf = () => window.SillyTavern.getContext();
 
 /** 版本号：改这里要同时改 manifest.json，test/meta-harness.mjs 会对不上就报错。 */
-const VERSION = '2.3.3';
+const VERSION = '2.3.4';
 /** 面板上显示的品牌：主名 + 副名（副名只说明它联动谁，不写"剧情"两个字）。 */
 const BRAND = '分幕联动';
 const BRAND_SUB = 'LoreCodex × 数据库';
@@ -469,6 +469,11 @@ function onLoreLifecycle(ev) {
         case 'lore-early':
         case 'lore-enter':
             dock.run('lore', ev.via === 'early' ? '提前起跑' : '翻书中');
+            break;
+        case 'lore-failed':
+            // LoreCodex 自己弹了「检索失败」。它的拦截器是 allSettled，另一趟要是
+            // 还挂着就永远不返回，所以不能等它 —— 当场把这一行标成失败。
+            dock.done('lore', { ok: false, err: ev.err, force: true });
             break;
         case 'lore-settled':
             // 提前那一发自己结束了 —— 这时候酒馆可能还在等数据库，压根没来调拦截器。
