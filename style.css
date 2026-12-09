@@ -232,23 +232,36 @@ body[data-sf-theme="sakura"] {
     display: none;
 }
 
-/* 开关本体：checkbox 直接画成胶囊，不额外套 div */
-.sf-switch {
+/* 开关本体：checkbox 直接画成胶囊，不额外套 div。
+ *
+ * 选择器必须写到 `input.sf-switch[type='checkbox']`（0,2,1）：酒馆自己的
+ * `input[type='checkbox']` 是 0,1,1，会把我们这颗胶囊压成 16×16 的方框
+ * —— 面板上「并发 / 失败后自动重试」看着只有一点点，就是被那条规则盖掉了。
+ * 下面这几行是把酒馆留下的方框痕迹（内阴影、滤镜、居中栅格）清掉。 */
+input.sf-switch[type='checkbox'] {
     flex: none;
     appearance: none;
     -webkit-appearance: none;
+    display: block;
     position: relative;
-    width: 2.3em;
-    height: 1.3em;
+    width: 2.5em;
+    height: 1.42em;
+    min-width: 2.5em;
     margin: 0;
+    padding: 0;
     border: 1px solid var(--sf-line);
     border-radius: 999px;
     background: var(--sf-surface-hi);
+    box-shadow: none;
+    outline: none;
+    filter: none;
+    transform: none;
+    overflow: visible;
     cursor: pointer;
     transition: background-color 0.16s, border-color 0.16s;
 }
 
-.sf-switch::after {
+input.sf-switch[type='checkbox']::after {
     content: '';
     position: absolute;
     top: 50%;
@@ -262,18 +275,18 @@ body[data-sf-theme="sakura"] {
     transition: left 0.16s, opacity 0.16s, background-color 0.16s;
 }
 
-.sf-switch:checked {
+input.sf-switch[type='checkbox']:checked {
     background: var(--sf-accent);
     border-color: var(--sf-accent);
 }
 
-.sf-switch:checked::after {
+input.sf-switch[type='checkbox']:checked::after {
     left: calc(100% - 0.16em - 0.86em);
     background: var(--sf-accent-fg);
     opacity: 1;
 }
 
-.sf-switch:focus-visible {
+input.sf-switch[type='checkbox']:focus-visible {
     outline: 2px solid var(--sf-accent);
     outline-offset: 2px;
 }
@@ -299,8 +312,9 @@ body[data-sf-theme="sakura"] {
     opacity: 0.85;
 }
 
-.sf-subgroup .sf-switch {
-    transform: scale(0.84);
+/* 二级开关原来缩到 0.84，实测在面板里小得点不着；改成只缩一点点 */
+.sf-subgroup input.sf-switch[type='checkbox'] {
+    transform: scale(0.92);
     transform-origin: right center;
 }
 
@@ -322,7 +336,8 @@ body[data-sf-theme="sakura"] {
 }
 
 .sf-swdelay {
-    width: 3.2em;
+    width: 3.6em;
+    min-height: 1.9em;
     text-align: center;
     padding: 2px 4px;
     font-size: 0.9em;
@@ -627,6 +642,7 @@ body.sf-busy-open {
     justify-content: center;
     text-align: center;
     box-sizing: border-box;
+    width: 100%;
     min-width: 0;
 }
 
@@ -1046,7 +1062,8 @@ body.sf-busy-open {
     border-bottom: 1px solid var(--sf-line);
 }
 
-/* 章头：只在一章被切成多幕时出现，单幕章节的标题就在幕行里，不另起一行 */
+/* 章头：每一章都画一行（跟 LoreCodex 的卷/章/幕对齐）。
+ * 点一下 = 只看这一章，再点一下取消。 */
 .sf-arc-head {
     display: flex;
     align-items: baseline;
@@ -1055,6 +1072,23 @@ body.sf-busy-open {
     font-size: 0.78em;
     line-height: 1.4;
     border-bottom: 1px dashed var(--sf-line);
+    cursor: pointer;
+}
+
+.sf-arc-head:hover .sf-arc-name,
+.sf-arc-head:focus-visible .sf-arc-name {
+    opacity: 1;
+    color: var(--sf-accent);
+}
+
+.sf-arc-head.is-only {
+    background: var(--sf-surface-low);
+}
+
+.sf-arc-head.is-only .sf-arc-name {
+    opacity: 1;
+    color: var(--sf-accent);
+    font-weight: 700;
 }
 
 .sf-arc-name {
@@ -1070,6 +1104,21 @@ body.sf-busy-open {
     flex: none;
     font-size: 0.92em;
     opacity: 0.45;
+}
+
+/* 「只看 / 取消」只在悬停或已选中时出现，平时别抢章名的位置 */
+.sf-arc-only {
+    flex: none;
+    font-size: 0.9em;
+    padding: 0 2px;
+    opacity: 0;
+    color: var(--sf-accent);
+    transition: opacity 0.12s;
+}
+
+.sf-arc-head:hover .sf-arc-only,
+.sf-arc-head.is-only .sf-arc-only {
+    opacity: 0.9;
 }
 
 .sf-scene {
@@ -1731,6 +1780,9 @@ body.sf-busy-open {
 .sf-bind-acts > .sf-btn-sm {
     flex: 1 1 0;
     min-width: 0;
+    /* 继承下来只有 9px 出头，两颗主操作按钮不该这么小 */
+    font-size: 0.95em;
+    min-height: 2.4em;
 }
 
 /* 管理器里那行「聊天记录」：桌面端也要有，所以不复用只在手机上出现的 .sf-book-bar */
@@ -1765,23 +1817,59 @@ body.sf-busy-open {
     text-align: center;
 }
 
-/* 起始幕：楼层 ↔ 幕的对应关系全靠它。默认第 1 幕，主流用法碰都不用碰。
+/* 映射关系只读展示（自定义时才有字）：要改就重新绑，弹窗里可以选范围。
  * 用 .text_pole 一起选，是为了压过酒馆自己的 `.text_pole { width: 100% }`。 */
-.sf-off-wrap {
-    flex: none;
-    display: inline-flex;
+.sf-bind-map {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 22em;
+    font-size: 0.74em;
+    line-height: 1.3;
+    opacity: 0.6;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.sf-bind-map.is-custom {
+    opacity: 0.9;
+    color: var(--sf-accent);
+}
+
+/* 绑定弹窗里的自定义范围：默认那档选中时整块压暗、点不动 */
+.sf-bind-custom {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 2px 0 4px;
+    padding: 8px 10px;
+    border: 1px solid var(--sf-line);
+    border-radius: var(--sf-radius-sm);
+    background: var(--sf-surface-low);
+    transition: opacity 0.16s;
+}
+
+.sf-bind-custom.is-off {
+    opacity: 0.35;
+    pointer-events: none;
+}
+
+.sf-bind-line {
+    display: flex;
     align-items: center;
-    gap: 4px;
-    font-size: 0.78em;
-    opacity: 0.75;
+    gap: 5px;
+    font-size: 0.86em;
     white-space: nowrap;
 }
 
-.sf-off-wrap.is-off {
-    opacity: 0.35;
+.sf-bind-line > span:first-child {
+    flex: none;
+    width: 2.6em;
+    opacity: 0.6;
 }
 
-.sf-off-input.text_pole {
+/* 用 .text_pole 一起选，压过酒馆的 `.text_pole { width: 100% }` */
+.sf-num-in.text_pole {
     width: 4.2em;
     min-width: 0;
     padding: 3px 4px;
@@ -1974,6 +2062,23 @@ body.sf-dlg-open {
     border-top: 1px solid var(--sf-line);
 }
 
+/* 底部两颗按钮必须自己撑满列。
+ * 酒馆的 .menu_button 带 `width: min-content`，扔进 grid 列里只占 24px 宽，
+ * 「取消 / 导出」就成了两根竖条 —— 桌面和手机都一样。 */
+.sf-dlg-foot > .menu_button {
+    width: 100%;
+    min-width: 0;
+    margin: 0;
+    padding: 8px 10px;
+    font-size: 0.92em;
+    white-space: nowrap;
+    box-sizing: border-box;
+}
+
+.sf-dlg-foot > .sf-btn-primary {
+    font-size: 0.92em;
+}
+
 /* 楼层预览框 */
 .sf-br-prev {
     margin-top: 2px;
@@ -2147,12 +2252,9 @@ body.sf-dlg-open {
         padding-right: 4px;
     }
 
-    /* 起始幕跟两颗按钮挤在同一行：能缩但不抢位，别把按钮压成两行字 */
-    .sf-bind-bar .sf-off-wrap {
-        flex: 0 1 auto;
-        min-width: 0;
-        font-size: 0.75em;
-        gap: 3px;
+    /* 映射说明跟两颗按钮挤在同一行：能缩就缩，别把按钮压成两行字 */
+    .sf-bind-bar .sf-bind-map {
+        display: none;
     }
 
 
@@ -2490,14 +2592,13 @@ body.sf-dlg-open {
         min-height: 42px;
     }
 
-    /* 起始幕那颗小输入框：16px 是为了 iOS 聚焦不放大，但别跟着长到 42px 高，
+    /* 自定义范围那四个小输入框：16px 是为了 iOS 聚焦不放大，但别跟着长到 42px 高，
        弹窗里一行字配一个 42px 的方块会很突兀 */
-    .sf-modal .sf-off-input.text_pole,
-    .sf-bind-bar .sf-off-input.text_pole {
+    .sf-modal .sf-num-in.text_pole {
         font-size: 16px;
         min-height: 0;
         height: 2.2em;
-        width: 3.4em;
+        width: 3.6em;
         padding: 0 4px;
         text-align: center;
         vertical-align: middle;
@@ -2581,12 +2682,6 @@ body.sf-dlg-open {
 /* 超窄屏（≤380px）再收一档 */
 @media (max-width: 380px) {
     .sf-scene-meta {
-        display: none;
-    }
-
-    /* 「起始第」四个字在这档太占地方，留着它「绑定当前」会被挤成两行。
-       缩成「[1] 幕」，意思靠 title 和旁边那行的「聊天记录」兜着。 */
-    .sf-bind-bar .sf-off-wrap > span:first-child {
         display: none;
     }
 

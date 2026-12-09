@@ -201,6 +201,74 @@ test('B15 offset 脏数据 / 越界都被夹回合法范围', () => {
     eq(B.branchLimit({ floors: 100, offset: 90 }, 96), 6, '尾部不足就截到最后一幕');
 });
 
+test('B16 自定义映射：第 20–30 楼 ↔ 第 30–40 幕', () => {
+    // floorStart 19 = 从第 20 层开始；offset 29 = 第 30 幕；11 对
+    const e = { ...entry('A', 42), floorStart: 19, offset: 29, sceneCount: 11 };
+    eq(B.isCustomMap(e), true, '认得出是自定义');
+    eq(B.sceneRange(e, 96), { start: 29, end: 40 }, '覆盖第 30–40 幕');
+    eq(B.branchLimit(e, 96), 11, '十一幕有按钮');
+    eq(B.floorAt(e, 29, 96), 19, '第 30 幕 → 第 19 层（界面上的第 20 楼）');
+    eq(B.floorAt(e, 39, 96), 29, '第 40 幕 → 第 29 层（第 30 楼）');
+    eq(B.floorAt(e, 28, 96), null, '第 29 幕在范围前');
+    eq(B.floorAt(e, 40, 96), null, '第 41 幕在范围后');
+    ok(/第 20–30 楼 ↔ 第 30–40 幕/.test(B.compareFloors(e, 96).text), '文案写清两头');
+});
+
+test('B17 自定义映射：楼比幕多，多余的楼层丢掉', () => {
+    // 第 1–20 楼 ↔ 第 1–10 幕：只有 10 对，后 10 层不用
+    const e = { ...entry('A', 20), floorStart: 0, offset: 0, sceneCount: 10 };
+    eq(B.sceneRange(e, 96), { start: 0, end: 10 }, '只覆盖前 10 幕');
+    eq(B.floorAt(e, 9, 96), 9, '第 10 幕 → 第 9 层');
+    eq(B.floorAt(e, 10, 96), null, '第 11 幕没有楼层');
+    ok(/多出的 10 层不用/.test(B.compareFloors(e, 96).text), '文案要说明丢了几层');
+});
+
+test('B18 自定义映射：幕比楼多，只覆盖前面那几幕', () => {
+    // 第 1–5 楼 ↔ 第 1–20 幕：只能对上 5 对
+    const e = { ...entry('A', 5), floorStart: 0, offset: 0, sceneCount: 5 };
+    eq(B.sceneRange(e, 96), { start: 0, end: 5 }, '只覆盖前 5 幕');
+    eq(B.branchLimit(e, 96), 5, '按钮只给 5 幕');
+});
+
+test('B19 老数据（只有 offset + floors）仍按老规矩走', () => {
+    const e = { ...entry('A', 6), offset: 4 };
+    eq(B.isCustomMap(e), false, '不是自定义');
+    eq(B.sceneRange(e, 96), { start: 4, end: 10 }, '和 v2.1.0 一样');
+    eq(B.floorAt(e, 4, 96), 0, '第 5 幕 → 第 0 层');
+    // floorStart / sceneCount 的脏数据一律回落
+    const dirty = { ...entry('A', 6), floorStart: -5, sceneCount: -1 };
+    eq(B.isCustomMap(dirty), false, '负数不算自定义');
+    eq(B.floorAt(dirty, 0, 96), 0, '退回默认映射');
+});
+
+test('B20 核对绑定：文件被删就丢，拿不到列表不算数', () => {
+    const files = [
+        { ...entry('活着', 6) },
+        { ...entry('被删了', 6) },
+        { ...entry('别人的卡', 6), avatar: 'other.png' },
+    ];
+    const lists = new Map([
+        ['st.png', [{ file_id: '活着', chat_items: 7 }]],
+        ['other.png', null],   // 这张卡没拿到列表 → 原样留着
+    ]);
+    const out = B.reconcile(files, (f) => lists.get(f.avatar || ''));
+    eq(out.removed, ['被删了'], '只丢掉真的不在了的那份');
+    eq(out.keep.length, 2, '另外两份留着');
+    eq(out.keep[0].floors, 7, '楼层数跟着列表更新');
+    eq(out.keep[1].fileName, '别人的卡', '拿不到列表的不动');
+});
+
+test('B21 改名的聊天：绑定里的 fileName 跟着换', () => {
+    const all = {
+        book: { active: '旧名', files: [{ ...entry('旧名', 6) }, { ...entry('另一份', 6) }] },
+    };
+    const out = B.renameFile(all, '旧名', '新名');
+    eq(out.changed, true, '要报「变了」');
+    eq(out.all.book.active, '新名', 'active 跟着走');
+    eq(out.all.book.files[0].fileName, '新名', '文件名换了');
+    eq(B.renameFile(all, '不存在', '新名').changed, false, '没命中就不算变');
+});
+
 // =====================================================================
 
 let pass = 0;

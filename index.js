@@ -18,12 +18,12 @@ import { createSources } from './lib/dock-sources.js';
 import { createDbRetry } from './lib/db-retry.js';
 import { isSynthetic } from './lib/synthetic.js';
 import * as bindingsLib from './lib/bindings.js';
-import { flattenScenes, filterByChapter, listVolumes } from './lib/scenes.js';
+import { flattenScenes, filterByChapter, listVolumes, chapterNumberOf } from './lib/scenes.js';
 
 const ctxOf = () => window.SillyTavern.getContext();
 
 /** 版本号：改这里要同时改 manifest.json，test/meta-harness.mjs 会对不上就报错。 */
-const VERSION = '2.1.0';
+const VERSION = '2.2.0';
 /** 面板上显示的品牌：主名 + 副名（副名只说明它联动谁，不写"剧情"两个字）。 */
 const BRAND = '分幕联动';
 const BRAND_SUB = 'LoreCodex × 数据库';
@@ -60,8 +60,15 @@ const state = {
     titleMode: 'none',
     theme: 'auto',
     customCss: '',
+    /* 侧边栏那一套导出设置（首页）：只管自己 */
     exportFrom: '',
     exportTo: '',
+    /* 书库管理面板那一套：章节范围 / 楼层标题 / 分卷，跟首页互不影响 */
+    mgrFrom: '',
+    mgrTo: '',
+    mgrTitleMode: 'none',
+    /** 只看某一章（管理面板里点章头切换），空 = 不筛 */
+    chapterOnly: '',
     rules: [],
     importRaw: '',
     importName: '',
@@ -169,6 +176,8 @@ async function selectBook(id) {
     state.corpusId = id;
     state.sceneQuery = '';
     state.foldOpen = false;
+    // 换书了，「只看这一章」的章名在新书里多半不存在，留着只会显示空列表
+    state.chapterOnly = '';
     persistSettings();
     renderCorpusSelect();
     resetSelection();
@@ -225,13 +234,14 @@ function structureReport(pack) {
     return report;
 }
 
-let scopedCache = { pack: null, scope: '', from: '', to: '', list: null };
+let scopedCache = { pack: null, scope: '', from: '', to: '', chapter: '', list: null };
 /** 当前分卷 + 章节范围内的幕（带正文）。同一组参数只拍一次。 */
-function scopedScenes(pack, scope, from, to) {
+function scopedScenes(pack, scope, from, to, chapter = '') {
     const c = scopedCache;
-    if (c.pack === pack && c.scope === scope && c.from === from && c.to === to && c.list) return c.list;
-    const list = filterByChapter(flattenScenes(pack, scope), from, to);
-    scopedCache = { pack, scope, from, to, list };
+    if (c.pack === pack && c.scope === scope && c.from === from && c.to === to && c.chapter === chapter && c.list) return c.list;
+    let list = filterByChapter(flattenScenes(pack, scope), from, to);
+    if (chapter) list = list.filter((s) => String(s.arcTitle || '') === chapter);
+    scopedCache = { pack, scope, from, to, chapter, list };
     return list;
 }
 
@@ -245,8 +255,8 @@ function renderPanelMeta() {
     }
     // 只要数字，别拼正文
     const all = flattenScenes(state.pack, '', { withText: false });
-    // 导出多少就算多少：分卷 + 章节范围都算进去，字数按幕累加，不是全书的 total_chars
-    const picked = filterByChapter(flattenScenes(state.pack, state.scope, { withText: false }), state.exportFrom, state.exportTo);
+    // 首页这套设置只管自己：不认管理面板的分卷，只认首页的章节范围
+    const picked = filterByChapter(flattenScenes(state.pack, '', { withText: false }), state.exportFrom, state.exportTo);
     const chars = picked.reduce((n, s) => n + (Number(s.chars) || 0), 0);
     const tail = picked.length ? `0–${picked.length - 1} 楼` : '没有可导出的幕';
     const ro = isForeignId(state.corpusId) ? '只读 · ' : '';
@@ -364,7 +374,7 @@ function injectDrawer() {
         renderPanelMeta();
     });
     $('#sf_open_manager').on('click', () => openManager());
-    $('#sf_export').on('click', () => runExport());
+    $('#sf_export').on('click', () => runExport('panel'));
     $('#sf_bind_do').on('click', bindCurrentChat);
     $('#sf_unbind').on('click', unbindCurrentChat);
     $('#sf_par').prop('checked', state.parallelLore).on('change', async function () {
@@ -684,6 +694,13 @@ function loadSettings() {
     state.customCss = String(s.customCss || '');
     state.exportFrom = String(s.exportFrom || '');
     state.exportTo = String(s.exportTo || '');
+    // 管理面板那套设置是后加的：老用户没有这几个键，第一次按首页那套抄一份，
+    // 免得升级上来发现「章节范围空了」。
+    state.mgrFrom = s.mgrFrom === undefined ? state.exportFrom : String(s.mgrFrom || '');
+    state.mgrTo = s.mgrTo === undefined ? state.exportTo : String(s.mgrTo || '');
+    state.mgrTitleMode = TITLE_MODES.some((m) => m.id === s.mgrTitleMode)
+        ? s.mgrTitleMode
+        : (s.mgrTitleMode === undefined ? state.titleMode : 'none');
     state.readerHeight = Number(s.readerHeight) || 0;
     // 绑定关系：先读新的，再把老的 exportChat 搬进来（只搬一次）
     const migrated = bindingsLib.migrateLegacy(s.bindings, s.exportChat);
@@ -709,6 +726,9 @@ function persistSettings() {
     s.customCss = state.customCss;
     s.exportFrom = state.exportFrom;
     s.exportTo = state.exportTo;
+    s.mgrFrom = state.mgrFrom;
+    s.mgrTo = state.mgrTo;
+    s.mgrTitleMode = state.mgrTitleMode;
     s.readerHeight = state.readerHeight;
     s.bindings = state.bindings;
     s.parallelLore = !!state.parallelLore;
@@ -738,8 +758,10 @@ function applyTheme(id) {
 }
 
 function renderRangeInputs() {
-    $('#sf_from, #sf_from_m').val(state.exportFrom);
-    $('#sf_to, #sf_to_m').val(state.exportTo);
+    $('#sf_from').val(state.exportFrom);
+    $('#sf_to').val(state.exportTo);
+    $('#sf_from_m').val(state.mgrFrom);
+    $('#sf_to_m').val(state.mgrTo);
 }
 
 /** 当前启用的规则组（交给 importer 取并集）。 */
@@ -754,22 +776,26 @@ function bareTitle(title) {
     return stripped || t;
 }
 
-/** 按「楼层标题」设置拼一层楼的内容（mode 不传就用全局设置）。 */
-function floorText(scene, mode = state.titleMode) {
+/** 按「楼层标题」设置拼一层楼的内容（mode 不传就用管理面板那套设置）。 */
+function floorText(scene, mode = state.mgrTitleMode) {
     if (mode === 'full') return `${scene.title}\n\n${scene.text}`;
     if (mode === 'bare') return `${bareTitle(scene.title)}\n\n${scene.text}`;
     return scene.text;
 }
 
 /** 幕名：跟着「楼层标题」设置走 —— 去编号模式下就是「台球」而不是「第12章 台球」。 */
-function sceneDisplayName(scene, mode = state.titleMode) {
+function sceneDisplayName(scene, mode = state.mgrTitleMode) {
     if (!scene) return '';
     return mode === 'none' ? bareTitle(scene.title) : String(scene.title || '');
 }
 
 function renderTitleModes() {
-    const opts = TITLE_MODES.map((m) => `<option value="${esc(m.id)}"${m.id === state.titleMode ? ' selected' : ''}>${esc(m.name)}</option>`).join('');
-    $('#sf_title_mode, #sf_title_mode_m').html(opts);
+    const opts = (mode) => TITLE_MODES
+        .map((m) => `<option value="${esc(m.id)}"${m.id === mode ? ' selected' : ''}>${esc(m.name)}</option>`)
+        .join('');
+    // 两处各管各的：首页选「不加标题」不会把管理面板也改掉
+    $('#sf_title_mode').html(opts(state.titleMode));
+    $('#sf_title_mode_m').html(opts(state.mgrTitleMode));
 }
 
 // ── 书库管理面板 ────────────────────────────────────────────────────────────
@@ -809,11 +835,7 @@ function openManager() {
             <div class="sf-bind-bar">
                 <span class="sf-bar-label">聊天记录</span>
                 <select id="sf_bind_select" class="text_pole" title="这本书绑定的聊天记录；切换后按钮数量跟着楼层数变"></select>
-                <label class="sf-off-wrap" title="这份聊天的第 1 层对应整本书的第几幕。一般不用改 —— 只有从书中间某一段导出的聊天才需要。">
-                    <span>起始第</span>
-                    <input id="sf_bind_off" class="text_pole sf-off-input" type="number" min="1" step="1" />
-                    <span>幕</span>
-                </label>
+                <span id="sf_bind_map" class="sf-bind-map" title="楼层 ↔ 幕的对应关系。要改就点「绑定当前」重新绑，弹窗里可以自定义范围。"></span>
                 <button type="button" id="sf_bind_m" class="menu_button sf-btn-sm" title="把当前打开的聊天记录绑给这本书">绑定当前</button>
                 <button type="button" id="sf_unbind_m" class="menu_button sf-btn-sm" title="解绑当前选中的那份">解绑</button>
             </div>
@@ -881,14 +903,18 @@ function openManager() {
     $('#sf_book_select').on('change', async function () {
         await selectBook(String($(this).val() || ''));
     });
-    $('#sf_refresh').on('click', async () => { await refreshCorpora(); renderManager(); });
+    $('#sf_refresh').on('click', async () => {
+        await refreshCorpora();
+        renderManager();
+        // 顺带重核一遍绑定：聊天文件可能刚在酒馆里被删了，核不到就自动解绑
+        await refreshBindings({ force: true });
+    });
     $('#sf_delete').on('click', deleteCurrent);
     $('#sf_bind_select').on('change', function () {
         switchBinding(String($(this).val() || ''));
     });
     $('#sf_bind_m').on('click', bindCurrentChat);
     $('#sf_unbind_m').on('click', unbindCurrentChat);
-    $('#sf_bind_off').on('change', function () { setBindingOffset($(this).val()); });
     $('#sf_file').on('change', async function () {
         const file = this.files?.[0];
         this.value = '';
@@ -902,8 +928,8 @@ function openManager() {
     });
     // 章节范围：输入时防抖，否则每敲一个数字都要重排几百行幕列表
     const applyRange = () => {
-        state.exportFrom = String($('#sf_from_m').val() || '');
-        state.exportTo = String($('#sf_to_m').val() || '');
+        state.mgrFrom = String($('#sf_from_m').val() || '');
+        state.mgrTo = String($('#sf_to_m').val() || '');
         persistSettings();
         renderRangeInputs();
         resetSelection();
@@ -916,8 +942,8 @@ function openManager() {
         rangeTimer = setTimeout(applyRange, 400);
     });
     $('#sf_range_all_m').on('click', function () {
-        state.exportFrom = '';
-        state.exportTo = '';
+        state.mgrFrom = '';
+        state.mgrTo = '';
         persistSettings();
         renderRangeInputs();
         resetSelection();
@@ -925,11 +951,12 @@ function openManager() {
         renderPanelMeta();
     });
     $('#sf_title_mode_m').on('change', function () {
-        state.titleMode = String($(this).val() || 'none');
+        state.mgrTitleMode = String($(this).val() || 'none');
         persistSettings();
         renderTitleModes();
+        renderScenes();
     });
-    $('#sf_modal_export').on('click', () => runExport());
+    $('#sf_modal_export').on('click', () => runExport('mgr'));
 
     // 幕搜索 / 跳楼号（元素由 renderDetail 生成，绑定在那边）
     $('#sf_reader_toggle').on('click', function () {
@@ -1002,7 +1029,7 @@ function renderBindingSelect() {
         $sel.prop('disabled', false).html(files.map((f) => {
             const floors = Number.isFinite(f.floors) ? `${f.floors} 层` : '层数未知';
             const label = f.label ? `${f.label} · ` : '';
-            const from = f.offset ? `第 ${f.offset + 1} 幕起 · ` : '';
+            const from = bindingsLib.isCustomMap(f) ? '自定义映射 · ' : (f.offset ? `第 ${f.offset + 1} 幕起 · ` : '');
             const gone = f.gone ? '（文件不在了）' : '';
             return `<option value="${esc(f.fileName)}"${b && f.fileName === b.fileName ? ' selected' : ''}>${esc(`${label}${from}${f.fileName}（${floors}）${gone}`)}</option>`;
         }).join(''));
@@ -1010,9 +1037,15 @@ function renderBindingSelect() {
     const canUnbind = !!b;
     $('#sf_unbind_m').prop('disabled', !canUnbind);
     $('#sf_bind_m').prop('disabled', !state.corpusId);
-    const $off = $('#sf_bind_off');
-    $off.val(b ? (b.offset || 0) + 1 : '').prop('disabled', !b);
-    $off.closest('.sf-off-wrap').toggleClass('is-off', !b);
+    // 映射关系只读展示；要改就点「绑定当前」在弹窗里自定义
+    const $map = $('#sf_bind_map');
+    if (!$map.length) return;
+    if (!b) {
+        $map.text('').removeClass('is-custom');
+    } else {
+        const cmp = bindingsLib.compareFloors(b, exportableScenes());
+        $map.text(bindingsLib.isCustomMap(b) ? cmp.text : '').toggleClass('is-custom', bindingsLib.isCustomMap(b));
+    }
 }
 
 /** 左侧书库列表（手机上横着排成一条，点一下换书）。 */
@@ -1065,7 +1098,7 @@ function renderExportHint() {
         $('#sf_modal_export').prop('disabled', true);
         return;
     }
-    const picked = filterByChapter(flattenScenes(state.pack, state.scope, { withText: false }), state.exportFrom, state.exportTo);
+    const picked = filterByChapter(flattenScenes(state.pack, state.scope, { withText: false }), state.mgrFrom, state.mgrTo);
     const chars = picked.reduce((n, s) => n + (Number(s.chars) || 0), 0);
     $('#sf_foot_hint').text(picked.length ? `将写入 ${picked.length} 层 · ${fmtChars(chars)}` : '该范围内没有幕');
     $('#sf_modal_export').prop('disabled', !picked.length);
@@ -1112,7 +1145,8 @@ function bindHintHtml() {
     }
     const scenes = exportableScenes();
     const cmp = bindingsLib.compareFloors(b, scenes);
-    if (cmp.verdict === 'equal' || cmp.verdict === 'unknown') return '';
+    // custom 是用户自己填的范围，不用再提醒；equal / unknown 一切正常时也不占地方
+    if (cmp.verdict === 'equal' || cmp.verdict === 'unknown' || cmp.verdict === 'custom') return '';
     const { start, end } = bindingsLib.sceneRange(b, scenes);
     const why = cmp.verdict === 'short'
         ? `这份聊天只覆盖第 ${start + 1}–${end} 幕，第 ${end + 1} 幕起不会有建分支按钮。`
@@ -1138,7 +1172,7 @@ function renderDetail() {
     // 顺手记下「能导出的是哪几幕」——侧栏对照行、导出起点、按钮上限都要用，别再 flatten 一遍
     state.exportables = all.filter((s) => s.hasText);
     // 这份要正文：右栏正文面板和「建分支」按钮都靠它，所以只留这一份（带缓存）
-    const list = scopedScenes(state.pack, state.scope, state.exportFrom, state.exportTo);
+    const list = scopedScenes(state.pack, state.scope, state.mgrFrom, state.mgrTo, state.chapterOnly);
     state.exportSet = list;
     if (state.sceneIndex >= list.length) resetSelection();
     const cfgName = state.pack.config?.name || state.pack.id;
@@ -1165,9 +1199,12 @@ function renderDetail() {
         return `<tr${attrs}><td>${esc(s.name)}</td><td>${s.arcs}</td><td>${s.scenes}</td><td>${fmtChars(s.chars)}</td></tr>`;
     }).join('');
 
-    const rangeHtml = (state.exportFrom || state.exportTo)
+    const rangeHtml = (state.mgrFrom || state.mgrTo || state.chapterOnly)
         ? `<div class="sf-scene-range">
-               只显示第 ${esc(state.exportFrom || '1')}–${esc(state.exportTo || '末')} 章 · 全书 ${all.length} 幕
+               ${state.chapterOnly
+                   ? `只看《${esc(state.chapterOnly)}》`
+                   : `只显示第 ${esc(state.mgrFrom || '1')}–${esc(state.mgrTo || '末')} 章`}
+               · 全书 ${all.length} 幕
                <button type="button" id="sf_scene_showall" class="sf-range-clear">显示全部</button>
            </div>`
         : '';
@@ -1226,8 +1263,9 @@ function renderDetail() {
         renderScenes();
     });
     $('#sf_scene_showall').on('click', function () {
-        state.exportFrom = '';
-        state.exportTo = '';
+        state.mgrFrom = '';
+        state.mgrTo = '';
+        state.chapterOnly = '';
         persistSettings();
         renderRangeInputs();
         resetSelection();
@@ -1241,10 +1279,12 @@ function renderDetail() {
 }
 
 /**
- * 幕列表：按 卷 → 章 → 幕 三级排。
+ * 幕列表：按 卷 → 章 → 幕 三级排，跟 LoreCodex 那边看到的结构一致。
  *
- * 卷是一整条分组头（吸顶），章只在「一章被切成多幕」时才单起一行 ——
- * 常见的「一章一幕」不额外占一行，标题本来就写着第几章。
+ * 章头**每章都画**。以前只在「一章被切成多幕」时才画，结果 LoreCodex 那种
+ * 「一章一幕」的书整本只剩卷头，看上去像没分章 —— 用户要的就是按章分组。
+ * 一章只有一幕、且幕名和章名一模一样时，幕行里不再重复一遍章名（只留幕号和字数）。
+ *
  * 左边的号是**幕号**（整本第几幕，1 起），不是楼层号：楼层号要减掉绑定的起始幕，
  * 两套号同时摆出来只会让人算错，楼层号放进建分支按钮的 title 里。
  */
@@ -1254,26 +1294,30 @@ function renderScenes() {
     const list = state.exportSet || [];
     const q = String(state.sceneQuery || '').trim();
     const qLower = q.toLowerCase();
-    const numeric = /^[0-9]+$/.test(q);
+    const chapQuery = chapterQueryNumber(q);
+    const numeric = chapQuery === null && /^[0-9]+$/.test(q);
     const b = state.binding;
     const canBranch = !!b && !b.gone;
     const totalScenes = exportableScenes();
+
+    // 每章几幕、多少字 —— 章头那行要用；只统计当前范围里的
+    const arcStat = new Map();
+    for (const s of list) {
+        const k = String(s.arcTitle || '');
+        const cur = arcStat.get(k) || { count: 0, chars: 0 };
+        cur.count += 1;
+        cur.chars += Number(s.chars) || 0;
+        arcStat.set(k, cur);
+    }
+
     const parts = [];
     let shown = 0;
     let lastSeries = null;
     let lastArc = null;
-    let arcBuf = [];   // 当前章攒着的幕行：攒够了才知道要不要给这一章加个标题行
+    let arcBuf = [];
 
     const flushArc = () => {
         if (!arcBuf.length) return;
-        // 一章只有一幕时，标题就在幕行里，不用再来一行章头
-        if (arcBuf.length > 1 && lastArc) {
-            const chars = arcBuf.reduce((n, x) => n + (Number(x.chars) || 0), 0);
-            parts.push(`<div class="sf-arc-head">
-                <span class="sf-arc-name">${esc(lastArc)}</span>
-                <span class="sf-arc-meta">${arcBuf.length} 幕 · ${fmtChars(chars)}</span>
-            </div>`);
-        }
         parts.push(...arcBuf.map((x) => x.html));
         arcBuf = [];
     };
@@ -1281,29 +1325,32 @@ function renderScenes() {
     list.forEach((s, i) => {
         const si = sceneIndexOf(s, i);          // 整本第几幕（0 基）
         const no = si + 1;                      // 给人看的幕号（1 起）
-        if (q) {
-            const floor = canBranch ? bindingsLib.floorAt(b, si, totalScenes) : null;
-            const hit = numeric
-                ? String(no) === q || String(no).startsWith(q) || (floor !== null && String(floor) === q)
-                : String(s.title || '').toLowerCase().includes(qLower)
-                    || String(s.arcTitle || '').toLowerCase().includes(qLower)
-                    || String(s.series || '').toLowerCase().includes(qLower);
-            if (!hit) return;
-        }
+        const floor = canBranch ? bindingsLib.floorAt(b, si, totalScenes) : null;
+        if (q && !sceneHit(s, no, floor, { q, qLower, chapQuery, numeric })) return;
+
         if ((s.series || '') !== lastSeries) {
             flushArc();
             lastArc = null;
             lastSeries = s.series || '';
             if (lastSeries) parts.push(`<div class="sf-vol-head">${esc(lastSeries)}</div>`);
         }
-        if ((s.arcTitle || '') !== lastArc) {
+        const arcKey = String(s.arcTitle || '');
+        if (arcKey !== lastArc) {
             flushArc();
-            lastArc = s.arcTitle || '';
+            lastArc = arcKey;
+            if (arcKey) {
+                const st = arcStat.get(arcKey) || { count: 1, chars: s.chars };
+                const only = state.chapterOnly === arcKey;
+                parts.push(`<div class="sf-arc-head${only ? ' is-only' : ''}" data-arc="${esc(arcKey)}" role="button" tabindex="0" title="${only ? '取消「只看这一章」' : '只看这一章'}">
+                    <span class="sf-arc-name">${esc(arcKey)}</span>
+                    <span class="sf-arc-meta">${st.count} 幕 · ${fmtChars(st.chars)}</span>
+                    <span class="sf-arc-only">${only ? '取消' : '只看'}</span>
+                </div>`);
+            }
         }
 
         shown += 1;
         const active = i === state.sceneIndex ? ' active' : '';
-        const floor = canBranch && s.text ? bindingsLib.floorAt(b, si, totalScenes) : null;
         const over = canBranch && !!s.text && floor === null;
         const branch = floor !== null
             ? `<button type="button" class="sf-scene-branch" data-si="${si}" title="在第 ${floor} 楼新建分支"><i class="fa-solid fa-code-branch"></i></button>`
@@ -1312,11 +1359,23 @@ function renderScenes() {
         const exp = s.text
             ? `<button type="button" class="sf-scene-exp" data-i="${i}" title="导出第 1 幕到这一幕"><i class="fa-solid fa-file-export"></i></button>`
             : '';
+        // 章头已经写了章名：行里别再重复一遍
+        //   · 一章一幕且幕名就是章名 → 写「正文」
+        //   · 多幕章节里幕名带着同一个章号（第2章 起局）→ 去掉章号只留「起局」
+        const sameAsArc = arcKey && String(s.title || '') === arcKey;
+        const arcCount = (arcStat.get(arcKey) || {}).count || 1;
+        const sameChapNo = s.chapNum != null && chapterNumberOf(s.title) === s.chapNum;
+        let rowTitle = String(s.title || '');
+        if (sameAsArc) {
+            rowTitle = arcCount === 1 ? '正文' : (bareTitle(s.title) || '正文');
+        } else if (arcKey && sameChapNo) {
+            rowTitle = bareTitle(s.title) || rowTitle;
+        }
         arcBuf.push({
             chars: s.chars,
             html: `<div class="sf-scene${active}${over ? ' is-over' : ''}" data-i="${i}" role="button" tabindex="0">
                 <span class="sf-scene-no">${no}</span>
-                <span class="sf-scene-title">${esc(s.title)}</span>
+                <span class="sf-scene-title">${esc(rowTitle)}</span>
                 <span class="sf-scene-acts">${branch}${exp}</span>
                 <span class="sf-scene-meta">${fmtChars(s.chars)}</span>
             </div>`,
@@ -1335,6 +1394,13 @@ function renderScenes() {
     $box.find('.sf-scene').on('click', function () {
         selectScene(Number($(this).data('i')));
     });
+    $box.find('.sf-arc-head').on('click', function () {
+        const arc = String($(this).data('arc') || '');
+        if (!arc) return;
+        state.chapterOnly = state.chapterOnly === arc ? '' : arc;
+        resetSelection();
+        renderDetail();
+    });
     $box.find('.sf-scene-branch').on('click', function (e) {
         e.stopPropagation();
         createBranchAt(Number($(this).data('si')));
@@ -1345,6 +1411,30 @@ function renderScenes() {
         const scene = (state.exportSet || [])[i];
         if (scene) exportUpTo(scene);
     });
+}
+
+/** 「第5章」「5章」「第五章」→ 5；不是「章」的说法就返回 null（幕号 / 楼层号另算）。 */
+function chapterQueryNumber(q) {
+    const m = /^第?\s*([0-9０-９]+|[零〇一二三四五六七八九十百千万两]+)\s*章$/.exec(String(q || '').trim());
+    if (!m) return null;
+    const n = importer.parseChineseOrArabicInt(m[1]);
+    return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+/** 一条幕行要不要留下（搜索框那套规则） */
+function sceneHit(s, no, floor, ctx) {
+    const { q, qLower, chapQuery, numeric } = ctx;
+    // 「第5章」：按章号筛，只留这一章的幕
+    if (chapQuery !== null) {
+        if (Number(s.chapNum) === chapQuery) return true;
+        return String(s.title || '').toLowerCase().includes(qLower);
+    }
+    if (numeric) {
+        return String(no) === q || String(no).startsWith(q) || (floor !== null && String(floor) === q);
+    }
+    return String(s.title || '').toLowerCase().includes(qLower)
+        || String(s.arcTitle || '').toLowerCase().includes(qLower)
+        || String(s.series || '').toLowerCase().includes(qLower);
 }
 
 /** 选中一幕：只更新高亮和右侧正文，不重排列表（否则手机上一刷新就跳回顶部）。 */
@@ -1933,13 +2023,18 @@ async function getChatList(charName, avatar, { force = false } = {}) {
     })
         .then((r) => (r.ok ? r.json() : null))
         .then((data) => {
-            const list = Array.isArray(data) ? data : [];
-            chatListCache.set(key, { at: Date.now(), list });
-            return list;
+            // 拿不到列表 ≠ 列表是空的：返回 null 让调用方知道「这次不算数」，
+            // 否则一次网络抽风就会被当成「聊天文件全没了」而把绑定清光。
+            if (!Array.isArray(data)) {
+                chatListCache.delete(key);
+                return null;
+            }
+            chatListCache.set(key, { at: Date.now(), list: data });
+            return data;
         })
         .catch(() => {
             chatListCache.delete(key);
-            return [];
+            return null;
         });
     chatListCache.set(key, { at: 0, list: [], inflight: promise });
     return promise;
@@ -1970,41 +2065,40 @@ function exportableScenes(pack = state.pack) {
 /**
  * 核对绑定：文件还在不在、楼层数变了没。
  * 不下载聊天，只用列表里的 chat_items —— 这也是原来最亏的一笔（为判断「在不在」整份下载）。
+ *
+ * 文件被删掉就直接**自动解绑**（用户明确要求）：留着一条「文件不在了」的绑定，
+ * 幕列表上全是点不动的死按钮，还不如清掉。列表拉失败（null）不算数，一个字都不动。
  */
 async function refreshBindings({ force = false } = {}) {
     const key = state.corpusId;
     const files = key ? bindingsLib.listOf(state.bindings, key) : [];
     let changed = false;
+    let removed = [];
     if (files.length) {
         const lists = new Map();
         for (const f of files) {
             const av = f.avatar || '';
             if (!lists.has(av)) lists.set(av, await getChatList(f.charName, f.avatar, { force }));
         }
-        const gone = new Set();
-        const nextFiles = files.map((f) => {
-            const list = lists.get(f.avatar || '') || [];
-            const info = list.find((c) => String(c.file_id || '') === f.fileName);
-            if (!info) {
-                gone.add(f.fileName);
-                return f.gone ? f : { ...f, gone: true };
-            }
-            const n = Number(info.chat_items);
-            const floors = Number.isFinite(n) ? n : f.floors;
-            const out = { ...f, gone: false, floors };
-            if (out.gone !== f.gone || out.floors !== f.floors) changed = true;
-            return out;
-        });
-        if (changed) {
-            state.bindings = {
-                ...state.bindings,
-                [key]: { ...state.bindings[key], files: nextFiles },
-            };
+        const { keep, removed: goneFiles } = bindingsLib.reconcile(files, (f) => lists.get(f.avatar || ''));
+        removed = goneFiles;
+        if (removed.length) {
+            let all = state.bindings;
+            for (const name of removed) all = bindingsLib.removeFile(all, key, name);
+            state.bindings = all;
+            changed = true;
+        } else if (keep.some((f, i) => f !== files[i])) {
+            state.bindings = { ...state.bindings, [key]: { ...state.bindings[key], files: keep } };
+            changed = true;
         }
     }
     state.binding = currentBinding();
     if (changed) persistSettings();
     renderBindingBlock();
+    if (removed.length) {
+        toast('warning', `聊天文件已删除，已自动解绑：${removed.join('、')}`);
+        if ($('#sf_modal').length) renderManager();
+    }
     return changed;
 }
 
@@ -2046,11 +2140,14 @@ function renderBindingBlock() {
 
 /**
  * 绑定确认弹窗。
- * 只把「楼层数 / 幕数」摆出来提醒，**永远不拦** —— 绑不绑由用户决定。
- * 起始幕默认第 1 幕；只有「只导出了后半本」的聊天才需要改，改的时候对照行会跟着变。
- * 返回 { offset } 或 null（取消）。
+ *
+ * 两档：
+ *   · 默认 —— 第 1 楼 = 第 N 幕，之后一层一幕（N 一般就是 1，从书中间导出的才不是）
+ *   · 自定义 —— 自己指定「第几楼到第几楼」对应「第几幕到第几幕」。
+ *     楼比幕多就按幕数截断（多出来的楼层丢掉）；幕比楼多就只覆盖前面那几幕。
+ * 无论选哪档都**不拦**，只把结果写清楚。返回 { floorStart, offset, sceneCount } 或 null。
  */
-function confirmBind({ bookName, fileName, charName, floors, scenes, others, offset0 }) {
+function confirmBind({ bookName, fileName, charName, floors, scenes, others, prev }) {
     return new Promise((resolve) => {
         let done = false;
         const finish = (val) => {
@@ -2061,6 +2158,13 @@ function confirmBind({ bookName, fileName, charName, floors, scenes, others, off
             resolve(val);
         };
 
+        const totalFloors = Math.max(1, Number(floors) || 1);
+        const totalScenes = Math.max(1, Number(scenes) || 1);
+        // 默认起点沿用上一次的（重新绑同一份文件时别把用户调好的打回第 1 幕）
+        const defSceneStart = prev && prev.offset ? Math.min(prev.offset + 1, totalScenes) : 1;
+        const defPairs = Math.min(totalFloors, totalScenes - defSceneStart + 1);
+        const defSceneEnd = defSceneStart + Math.max(0, defPairs - 1);
+
         $('#sf_bind_dlg').remove();
         $('body').addClass('sf-dlg-open').append(`
         <div id="sf_bind_dlg" class="sf-modal sf-dlg">
@@ -2070,14 +2174,28 @@ function confirmBind({ bookName, fileName, charName, floors, scenes, others, off
                     ${closeBtn('sf_bind_close', '取消')}
                 </div>
                 <div class="sf-dlg-body">
-                    <div class="sf-kv"><span>书库</span><b class="sf-kv-wrap">${esc(bookName)}（${scenes} 幕）</b></div>
-                    <div class="sf-kv"><span>聊天</span><b class="sf-kv-wrap">${esc(fileName)}（${floors} 层）</b></div>
+                    <div class="sf-kv"><span>书库</span><b class="sf-kv-wrap">${esc(bookName)}（${totalScenes} 幕）</b></div>
+                    <div class="sf-kv"><span>聊天</span><b class="sf-kv-wrap">${esc(fileName)}（${totalFloors} 层）</b></div>
                     <div class="sf-kv"><span>角色卡</span><b>${esc(charName)}</b></div>
-                    <div class="sf-kv"><span>起始幕</span>
-                        <b>第 <input id="sf_bind_off_in" class="text_pole sf-off-input" type="number" min="1" max="${Math.max(1, scenes)}" step="1" value="${offset0 + 1}" /> 幕</b>
+                    <div class="sf-dlg-sec">楼层 ↔ 幕</div>
+                    <div class="sf-radios">
+                        <label class="sf-radio"><input type="radio" name="sf_bind_mode" value="auto" checked /><span>默认：第 1 楼 = 第 ${defSceneStart} 幕，往后一层一幕</span></label>
+                        <label class="sf-radio"><input type="radio" name="sf_bind_mode" value="custom" /><span>自定义范围</span></label>
+                    </div>
+                    <div id="sf_bind_custom" class="sf-bind-custom is-off">
+                        <div class="sf-bind-line">
+                            <span>楼层</span>
+                            第 <input id="sf_bind_f1" class="text_pole sf-num-in" type="number" min="1" max="${totalFloors}" step="1" value="1" />
+                            至 <input id="sf_bind_f2" class="text_pole sf-num-in" type="number" min="1" max="${totalFloors}" step="1" value="${totalFloors}" /> 楼
+                        </div>
+                        <div class="sf-bind-line">
+                            <span>对应</span>
+                            第 <input id="sf_bind_s1" class="text_pole sf-num-in" type="number" min="1" max="${totalScenes}" step="1" value="${defSceneStart}" />
+                            至 <input id="sf_bind_s2" class="text_pole sf-num-in" type="number" min="1" max="${totalScenes}" step="1" value="${defSceneEnd}" /> 幕
+                        </div>
                     </div>
                     <div id="sf_bind_cmp_live" class="sf-dlg-note"></div>
-                    <div class="sf-dlg-hint">一般不用改。只有这份聊天是从书中间某一段导出的，才填那一段的第一幕。</div>
+                    <div class="sf-dlg-hint">一般不用改。默认就是「第 1 楼对第 1 幕」；只有楼层和幕数对不齐、或者从书中间某一段开始，才用自定义。</div>
                     ${others.length ? `<div class="sf-dlg-note is-warn">这份聊天已经绑给《${esc(others.join('》《'))}》，楼层可能对不上。</div>` : ''}
                 </div>
                 <div class="sf-dlg-foot">
@@ -2087,29 +2205,74 @@ function confirmBind({ bookName, fileName, charName, floors, scenes, others, off
             </div>
         </div>`);
 
-        const readOffset = () => {
-            const n = Number($('#sf_bind_off_in').val());
-            const first = Number.isFinite(n) ? Math.min(Math.max(1, Math.round(n)), Math.max(1, scenes)) : 1;
-            return first - 1;
+        const isCustom = () => $('#sf_bind_dlg input[name="sf_bind_mode"]:checked').val() === 'custom';
+        const clampNum = (sel, max, fallback) => {
+            const n = Number($(sel).val());
+            if (!Number.isFinite(n)) return fallback;
+            return Math.min(Math.max(1, Math.round(n)), Math.max(1, max));
+        };
+        /** 当前弹窗里的选择 → { floorStart, offset, sceneCount } */
+        const readMap = () => {
+            if (!isCustom()) {
+                // 默认档不写 sceneCount：覆盖多少幕交给「楼层数」推（尾部自动夹到最后一幕），
+                // 这样侧栏的对照文案还是老样子，不会显示成「自定义映射」。
+                return { floorStart: 0, offset: defSceneStart - 1, sceneCount: null };
+            }
+            const f1 = clampNum('#sf_bind_f1', totalFloors, 1);
+            const f2 = Math.max(f1, clampNum('#sf_bind_f2', totalFloors, totalFloors));
+            const s1 = clampNum('#sf_bind_s1', totalScenes, 1);
+            const s2 = Math.max(s1, clampNum('#sf_bind_s2', totalScenes, totalScenes));
+            const floorCount = f2 - f1 + 1;
+            const sceneWant = s2 - s1 + 1;
+            const room = totalScenes - (s1 - 1);
+            const pairs = Math.max(0, Math.min(floorCount, sceneWant, room));
+            return { floorStart: f1 - 1, offset: s1 - 1, sceneCount: pairs || null, floorCount, sceneWant, room };
         };
         const paint = () => {
-            const cmp = bindingsLib.compareFloors({ floors, offset: readOffset() }, scenes);
-            $('#sf_bind_cmp_live')
-                .text(cmp.text || '楼层数未知，先绑上，之后会自动核对。')
-                .toggleClass('is-warn', cmp.verdict === 'short' || cmp.verdict === 'long');
+            const custom = isCustom();
+            $('#sf_bind_custom').toggleClass('is-off', !custom);
+            const m = readMap();
+            // 默认档 sceneCount 是 null，实际覆盖几幕要问 sceneRange
+            const pairs = custom
+                ? (m.sceneCount || 0)
+                : (() => {
+                    const r = bindingsLib.sceneRange({ floors: totalFloors, offset: m.offset }, totalScenes);
+                    return r.end - r.start;
+                })();
+            let text;
+            if (!pairs) {
+                text = '这个范围对不上，绑上也建不了分支。';
+            } else if (!custom) {
+                const cmp = bindingsLib.compareFloors({ floors: totalFloors, offset: m.offset, sceneCount: m.sceneCount }, totalScenes);
+                text = cmp.text;
+            } else {
+                const firstFloor = m.floorStart + 1;
+                const lastFloor = m.floorStart + pairs;
+                const firstScene = m.offset + 1;
+                const lastScene = m.offset + pairs;
+                text = `第 ${firstFloor}–${lastFloor} 楼 ↔ 第 ${firstScene}–${lastScene} 幕（${pairs} 对）`;
+                if (m.floorCount > pairs) text += ` · 多出的 ${m.floorCount - pairs} 层不用`;
+                else if (m.sceneWant > pairs) text += ` · 只覆盖前 ${pairs} 幕`;
+            }
+            $('#sf_bind_cmp_live').text(text).toggleClass('is-warn', !pairs);
         };
         paint();
-        $('#sf_bind_off_in').on('input change', paint);
+        $('#sf_bind_dlg').on('input change', 'input', paint);
+        $('#sf_bind_dlg').on('change', 'input[name="sf_bind_mode"]', paint);
 
         $('#sf_bind_close, #sf_bind_cancel').on('click', () => finish(null));
         $('#sf_bind_dlg').on('click', function (e) { if (e.target.id === 'sf_bind_dlg') finish(null); });
-        $('#sf_bind_ok').on('click', () => finish({ offset: readOffset() }));
+        $('#sf_bind_ok').on('click', () => {
+            const m = readMap();
+            finish({ floorStart: m.floorStart, offset: m.offset, sceneCount: m.sceneCount });
+        });
     });
 }
 
 /**
  * 绑定当前聊天。
- * 起始幕默认第 1 幕 —— 主流用法（整本导出）点一下就完，不会多一步。
+ * 默认就是「第 1 楼 = 第 1 幕，往后一层一幕」—— 主流用法（整本导出）点一下就完。
+ * 楼层和幕数对不齐、或者聊天开头有几层不是这本书的内容，才在弹窗里切「自定义范围」。
  */
 async function bindCurrentChat() {
     if (!state.corpusId) {
@@ -2143,11 +2306,10 @@ async function bindCurrentChat() {
             others.push(name);
         }
     }
-    // 同一份文件重绑：沿用原来的起始幕，别把用户调好的又打回第 1 幕
+    // 同一份文件重绑：沿用原来的映射，别把用户调好的又打回默认
     const prev = bindingsLib.listOf(state.bindings, state.corpusId).find((f) => f.fileName === fileName);
     const picked = await confirmBind({
-        bookName, fileName, charName, floors, scenes, others,
-        offset0: prev ? prev.offset || 0 : 0,
+        bookName, fileName, charName, floors, scenes, others, prev,
     });
     if (!picked) return;
 
@@ -2159,25 +2321,14 @@ async function bindCurrentChat() {
         floors,
         scenes,
         offset: picked.offset,
+        floorStart: picked.floorStart,
+        sceneCount: picked.sceneCount,
         boundAt: Date.now(),
     });
     persistSettings();
     await refreshBindings();
     renderManager();
     toast('success', `已绑定「${fileName}」`);
-}
-
-/** 改起始幕（管理器里那个小输入框）：楼层 ↔ 幕的对应关系全靠它 */
-function setBindingOffset(first) {
-    const b = state.binding;
-    if (!b) return;
-    const scenes = exportableScenes();
-    const n = Math.min(Math.max(1, Math.round(Number(first) || 1)), Math.max(1, scenes));
-    state.bindings = bindingsLib.upsert(state.bindings, state.corpusId, { ...b, offset: n - 1 });
-    persistSettings();
-    state.binding = currentBinding();
-    renderBindingBlock();
-    if ($('#sf_modal').length) renderManager();
 }
 
 /** 解绑当前那一份 */
@@ -2240,7 +2391,7 @@ function bookNameNow() {
 /** 这份角色卡名下已经用掉的聊天文件名（重名会被 force 覆盖，先避开） */
 async function takenChatNames(charName, avatar) {
     const list = await getChatList(charName, avatar);
-    return new Set(list.map((c) => String(c.file_id || '')));
+    return new Set((Array.isArray(list) ? list : []).map((c) => String(c.file_id || '')));
 }
 
 /** 幕 → 聊天消息数组 */
@@ -2380,7 +2531,18 @@ async function exportScenes({ scenes, titleMode, label, bind, offset = 0, openAf
 }
 
 /** 侧栏 / 管理器底部那颗「导出到聊天记录」：按当前分卷 + 章节范围导出 */
-async function runExport() {
+/**
+ * 导出到聊天记录。
+ * surface = 'panel'（首页抽屉）| 'mgr'（书库管理面板）—— 两处各用各的章节范围、
+ * 楼层标题和分卷，互不串味：首页不认管理面板选的分卷，管理面板也不认首页的范围。
+ */
+async function runExport(surface = 'panel') {
+    const mgr = surface === 'mgr';
+    const scope = mgr ? state.scope : '';
+    const from = mgr ? state.mgrFrom : state.exportFrom;
+    const to = mgr ? state.mgrTo : state.exportTo;
+    const mode = mgr ? state.mgrTitleMode : state.titleMode;
+
     if (!state.corpusId) {
         toast('warning', '请先选择书库。');
         return;
@@ -2391,7 +2553,7 @@ async function runExport() {
         toast('warning', '书库读取失败，刷新页面再试。');
         return;
     }
-    const scenes = filterByChapter(flattenScenes(pack, state.scope), state.exportFrom, state.exportTo).filter((s) => s.text);
+    const scenes = filterByChapter(flattenScenes(pack, scope), from, to).filter((s) => s.text);
     if (!scenes.length) {
         toast('warning', '这个范围内没有可导出的幕。');
         return;
@@ -2403,19 +2565,20 @@ async function runExport() {
     const bind = start >= 0;
     const offset = bind ? start : 0;
     const label = bind
-        ? bindingsLib.rangeLabel(offset + 1, offset + scenes.length, all.length, sceneDisplayName(scenes[scenes.length - 1]))
+        ? bindingsLib.rangeLabel(offset + 1, offset + scenes.length, all.length, sceneDisplayName(scenes[scenes.length - 1], mode))
         : '';
     const scopeText = [
-        state.scope ? `卷：${state.scope}` : '',
-        state.exportFrom || state.exportTo ? `第 ${state.exportFrom || '1'}–${state.exportTo || '末'} 章` : '',
+        scope ? `卷：${scope}` : '',
+        from || to ? `第 ${from || '1'}–${to || '末'} 章` : '',
     ].filter(Boolean).join(' · ');
     const rangeText = label === '全部'
         ? `导出全部 ${scenes.length} 幕？`
         : `导出 ${scopeText || '当前范围'}（第 ${offset + 1}–${offset + scenes.length} 幕）？`;
 
-    const picked = await confirmExport({ scenes, label, rangeText, bind, offset, total: all.length });
+    const picked = await confirmExport({ scenes, label, rangeText, bind, offset, total: all.length, titleMode: mode });
     if (!picked) return;
-    state.titleMode = picked.titleMode;
+    if (mgr) state.mgrTitleMode = picked.titleMode;
+    else state.titleMode = picked.titleMode;
     persistSettings();
     renderTitleModes();
     await exportScenes({ scenes, titleMode: picked.titleMode, label, bind, offset, openAfter: true });
@@ -2451,13 +2614,13 @@ async function exportUpTo(scene) {
         toast('warning', '这一幕之前没有可导出的幕。');
         return;
     }
-    const label = bindingsLib.rangeLabel(1, scenes.length, all.length, sceneDisplayName(scenes[scenes.length - 1]));
+    const label = bindingsLib.rangeLabel(1, scenes.length, all.length, sceneDisplayName(scenes[scenes.length - 1], state.mgrTitleMode));
     const rangeText = label === '全部'
         ? `导出全部 ${scenes.length} 幕？`
         : `导出第 1 – ${scenes.length} 幕？`;
-    const picked = await confirmExport({ scenes, label, rangeText, bind: true, offset: 0, total: all.length });
+    const picked = await confirmExport({ scenes, label, rangeText, bind: true, offset: 0, total: all.length, titleMode: state.mgrTitleMode });
     if (!picked) return;
-    state.titleMode = picked.titleMode;
+    state.mgrTitleMode = picked.titleMode;
     persistSettings();
     renderTitleModes();
     await exportScenes({ scenes, titleMode: picked.titleMode, label, bind: true, offset: 0, openAfter: true });
@@ -2468,7 +2631,7 @@ async function exportUpTo(scene) {
  * 楼层标题三档默认取当前设置；在这里改了会写回设置，免得两处对不上。
  * 返回 { titleMode } 或 null（取消）。
  */
-function confirmExport({ scenes, label, rangeText, bind, offset = 0, total = 0 }) {
+function confirmExport({ scenes, label, rangeText, bind, offset = 0, total = 0, titleMode = state.mgrTitleMode }) {
     return new Promise((resolve) => {
         const ctx = ctxOf();
         const chid = ctx.characterId;
@@ -2481,7 +2644,7 @@ function confirmExport({ scenes, label, rangeText, bind, offset = 0, total = 0 }
         const charName = String(char.name || ctx.name2 || 'Character');
         const chars = scenes.reduce((n, s) => n + (Number(s.chars) || String(s.text || '').length), 0);
         const fileName = bindingsLib.exportFileName(bookNameNow(), label, humanizedDateTime(Date.now()));
-        const radios = TITLE_MODES.map((m) => `<label class="sf-radio"><input type="radio" name="sf_exp_title" value="${esc(m.id)}"${m.id === state.titleMode ? ' checked' : ''} /><span>${esc(m.name)}</span></label>`).join('');
+        const radios = TITLE_MODES.map((m) => `<label class="sf-radio"><input type="radio" name="sf_exp_title" value="${esc(m.id)}"${m.id === titleMode ? ' checked' : ''} /><span>${esc(m.name)}</span></label>`).join('');
         const span = total
             ? `第 ${offset + 1}–${offset + scenes.length} 幕 / 全书 ${total} 幕`
             : `${scenes.length} 幕`;
@@ -2524,7 +2687,7 @@ function confirmExport({ scenes, label, rangeText, bind, offset = 0, total = 0 }
         $('#sf_exp_close, #sf_exp_cancel').on('click', () => finish(null));
         $('#sf_export_dlg').on('click', function (e) { if (e.target.id === 'sf_export_dlg') finish(null); });
         $('#sf_exp_ok').on('click', () => {
-            const mode = String($('#sf_export_dlg input[name="sf_exp_title"]:checked').val() || state.titleMode);
+            const mode = String($('#sf_export_dlg input[name="sf_exp_title"]:checked').val() || titleMode);
             finish({ titleMode: TITLE_MODES.some((m) => m.id === mode) ? mode : 'none' });
         });
     });
@@ -2716,21 +2879,62 @@ async function createBranchAt(si) {
         );
         let finalName = auto;
         try {
+            // renameChat 大约 4 秒才回来，失败只弹窗不抛 —— 所以改完必须回读确认，
+            // 不能一 await 完就当成功了（以前 toast 显示的是自动名，用户以为没改名）。
             await ctx.renameChat(auto, want);
-            // renameChat 不返回新名字（失败也不抛，只弹窗），只能看角色卡上记的那个
-            const after = String(ctxOf().characters?.[idx]?.chat || '');
-            if (after && after !== auto) finalName = after;
+            finalName = await waitForChatRename(idx, auto, want, 4000);
+            if (!finalName) {
+                toast('warning', `分支建好了，但改名没生效，酒馆里还是「${auto}」。可以直接在聊天列表里右键改名。`);
+                finalName = auto;
+            }
         } catch (err) {
             console.warn('[ActLink] 分支改名失败，保留 ST 自动生成的名字', err);
         }
         chatListCache.delete(String(b.avatar || charName));
-        toast('success', `已新建分支：${finalName}`);
+        if (finalName !== auto) toast('success', `已新建分支：${finalName}`);
         closeManager();
     } catch (err) {
         toast('error', String(err?.message || err));
     } finally {
         hideBusy();
     }
+}
+
+/**
+ * 等角色卡上的 chat 字段变成新名字。
+ * ST 的 renameChat 先改名再回写角色卡，中间要 reloadCurrentChat，几秒钟很正常；
+ * 返回 null 表示等到超时还没变（改名没成）。
+ */
+async function waitForChatRename(idx, auto, want, timeoutMs = 4000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+        const cur = String(ctxOf().characters?.[idx]?.chat || '');
+        if (cur && cur !== auto) return cur;
+        await new Promise((r) => setTimeout(r, 120));
+    }
+    return null;
+}
+
+/**
+ * 聊天被改名（不管是我们建分支后改的，还是用户在酒馆里手动改的），
+ * 绑定记录里的 fileName 得跟着换，否则这份绑定立刻变成「文件不在了」。
+ */
+function watchChatRenames() {
+    const es = ctxOf().eventSource;
+    if (!es || typeof es.on !== 'function') return;
+    es.on('chat_renamed', (data) => {
+        const strip = (v) => String(v || '').replace(/\.jsonl$/i, '').trim();
+        const from = strip(data?.oldFileName);
+        const to = strip(data?.newFileName);
+        const next = bindingsLib.renameFile(state.bindings, from, to);
+        if (!next.changed) return;
+        state.bindings = next.all;
+        persistSettings();
+        renderBindingBlock();
+        if ($('#sf_modal').length) {
+            refreshBindings({ force: true });
+        }
+    });
 }
 
 // ── 启动 ────────────────────────────────────────────────────────────────────
@@ -2754,6 +2958,7 @@ async function init() {
     }
     injectDrawer();
     setupDock();
+    watchChatRenames();
     await refreshCorpora();
 }
 
