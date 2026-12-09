@@ -561,40 +561,77 @@ body.sf-modal-open {
  * 建分支要切角色卡 + 换聊天文件，中间是「半个状态」，这时任何点击都会踩错上下文。
  * 盖住整页、吃掉所有指针事件，只留一句正在干什么。
  */
+/* 导出 / 建分支时的遮罩：盖住整页、背后模糊、点哪儿都不通，
+ * 正中间一块板子写正在干什么。位置是 fixed + 视口居中，页面滚多少都在正中。 */
 .sf-busy {
     position: fixed;
-    inset: 0;
-    z-index: 40000;
+    /* 不用 inset: 0 —— 有些主题给 html 挂了 transform（哪怕只是 matrix(1,0,0,1,0,0)），
+       那 fixed 的包含块就变成 html 的盒子；而 html 的高度常被设成 0，
+       inset: 0 于是只撑出「上下 padding」那么高，遮罩只剩一条。改成显式宽高最稳。 */
+    top: 0;
+    left: 0;
+    width: 100vw;
+    height: 100vh;
+    height: 100dvh;
+    /* 顶上还有别的插件自己的弹窗（有的 z-index 很大），遮罩必须压得住 */
+    z-index: 2147483000;
     display: flex;
     align-items: center;
     justify-content: center;
     padding: 20px;
-    background: rgba(0, 0, 0, 0.55);
-    backdrop-filter: blur(3px);
-    -webkit-backdrop-filter: blur(3px);
+    background: rgba(0, 0, 0, 0.42);
+    backdrop-filter: blur(6px) saturate(0.9);
+    -webkit-backdrop-filter: blur(6px) saturate(0.9);
     cursor: progress;
     box-sizing: border-box;
+    /* 吃掉所有鼠标 / 触摸事件，后面的页面既看不见也点不动 */
+    pointer-events: all;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
 }
 
 .sf-busy-box {
     display: flex;
     align-items: center;
-    gap: 10px;
-    max-width: min(86vw, 22em);
-    padding: 14px 20px;
+    gap: 12px;
+    max-width: min(86vw, 26em);
+    padding: 16px 22px;
     border: 1px solid var(--sf-line);
     border-radius: var(--sf-radius);
     background: var(--sf-bg);
     color: var(--sf-fg);
-    box-shadow: var(--sf-shadow);
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35), var(--sf-shadow);
     font-size: 0.95em;
     line-height: 1.5;
+    text-align: left;
+}
+
+.sf-busy-lines {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+}
+
+.sf-busy-title {
+    font-size: 0.82em;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    opacity: 0.55;
+    text-transform: none;
+}
+
+.sf-busy-text {
+    font-size: 1.02em;
+    font-weight: 600;
+    word-break: break-word;
 }
 
 .sf-spinner {
     flex: none;
-    width: 1.1em;
-    height: 1.1em;
+    width: 1.35em;
+    height: 1.35em;
     border: 2px solid var(--sf-line);
     border-top-color: var(--sf-accent);
     border-radius: 50%;
@@ -1164,6 +1201,14 @@ body.sf-busy-open {
     font-size: 0.84em;
     cursor: pointer;
     border-bottom: 1px solid var(--sf-line);
+    /* 两千行一起排版要一秒多，交给浏览器按需渲染；auto 会记住实测高度，滚动条不跳 */
+    content-visibility: auto;
+    contain-intrinsic-size: auto 44px;
+}
+
+/* 搜索时只切这个类，不重建 DOM */
+.sf-off {
+    display: none !important;
 }
 
 .sf-scene:last-child {
@@ -1481,20 +1526,51 @@ body.sf-busy-open {
 .sf-exp-range {
     display: flex;
     align-items: center;
-    gap: 5px;
+    gap: 6px;
     flex-wrap: wrap;
+    /* 跟输入框里的字号对齐：酒馆给 input 的是 var(--mainFontSize)，
+       这里以前是 0.94em，于是「第」「章」比框里的数字小一圈，看着很别扭 */
+    font-size: var(--mainFontSize);
+    line-height: 1.4;
+    min-height: 2.2em;
 }
 
-.sf-exp-range input {
-    width: 68px;
+/* 「第」「–」「章」这些字 */
+.sf-range-txt {
+    flex: none;
+    opacity: 0.65;
+    white-space: nowrap;
+}
+
+/* 用 .text_pole 一起选，压过酒馆的 `.text_pole { width: 100%; margin: 5px 0 }` */
+.sf-range-num.text_pole {
     flex: 0 0 auto;
+    width: 4.4em;
+    min-width: 0;
+    margin: 0;
+    height: 2.2em;
+    min-height: 0;
+    padding: 0 6px;
+    box-sizing: border-box;
+    font-size: inherit;
+    line-height: 1.4;
     text-align: center;
-    padding: 4px 6px;
+    font-variant-numeric: tabular-nums;
+    /* 窄框里上下箭头会把数字挤没，藏掉；键盘和滚轮照样能调 */
+    appearance: textfield;
+    -moz-appearance: textfield;
+}
+
+.sf-range-num.text_pole::-webkit-outer-spin-button,
+.sf-range-num.text_pole::-webkit-inner-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
 }
 
 .sf-exp-range .sf-btn-sm {
     margin-left: auto;
     flex: 0 0 auto;
+    min-height: 2.2em;
 }
 
 /* 导入前的目录预览 */
@@ -1897,24 +1973,17 @@ body.sf-busy-open {
 .sf-bind-line {
     display: flex;
     align-items: center;
-    gap: 5px;
-    font-size: 0.86em;
+    gap: 6px;
+    font-size: var(--mainFontSize);
+    line-height: 1.4;
     white-space: nowrap;
+    min-height: 2.2em;
 }
 
 .sf-bind-line > span:first-child {
     flex: none;
     width: 2.6em;
     opacity: 0.6;
-}
-
-/* 用 .text_pole 一起选，压过酒馆的 `.text_pole { width: 100% }` */
-.sf-num-in.text_pole {
-    width: 4.2em;
-    min-width: 0;
-    padding: 3px 4px;
-    text-align: center;
-    font-variant-numeric: tabular-nums;
 }
 
 /* 幕列表上方那条：为什么后面几幕没有按钮 */
@@ -2430,8 +2499,9 @@ body.sf-dlg-open {
         max-height: 30dvh;
     }
 
-    .sf-exp-range input {
-        min-height: 36px;
+    .sf-exp-range .sf-range-num.text_pole {
+        min-height: 0;
+        height: 2.2em;
         font-size: 16px;
     }
 
@@ -2592,14 +2662,18 @@ body.sf-dlg-open {
 
     /* 自定义范围那四个小输入框：16px 是为了 iOS 聚焦不放大，但别跟着长到 42px 高，
        弹窗里一行字配一个 42px 的方块会很突兀 */
-    .sf-modal .sf-num-in.text_pole {
+    .sf-modal .sf-range-num.text_pole {
         font-size: 16px;
         min-height: 0;
         height: 2.2em;
-        width: 3.6em;
+        width: 3.9em;
         padding: 0 4px;
         text-align: center;
-        vertical-align: middle;
+    }
+
+    .sf-exp-range,
+    .sf-bind-line {
+        min-height: 2.4em;
     }
 
     .sf-imp-toc {

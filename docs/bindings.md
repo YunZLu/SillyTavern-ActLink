@@ -294,19 +294,33 @@ compareFloors(entry, n)    // → { verdict, diff, text }，拿 floors 比 n −
 
 ### 6.1 分支命名
 
-`/branch-create` **不接受指定名字**，它自己生成 `<源名> - Branch #1`。要带幕名只能建完再改：
+分支就是「源聊天截到第 N 楼（含）」另存一份，**名字一次到位**，不再走
+`/branch-create` + `renameChat`：
 
 ```js
-const branchName = await ctx.executeSlashCommandsWithOptions(`/branch-create ${floor}`, { showOutput: false });
-const want = `<书名> <label> - <N>幕 <幕名> 分支`;   // 例：三体三部曲合集 1-42幕 台球 - 42幕 台球 分支
-await ctx.renameChat(branchName, unique(want));      // 重名加 #2；服务端会返回 sanitize 后的真名
+const want = `<书名> <label> - <N>幕 <幕名> 分支`;    // 例：三体三部曲合集 1-42幕 台球 - 42幕 台球 分支
+const messages = rows.slice(0, floor + 1);            // rows = 源聊天（开着就用内存里那份）
+await writeChat({ charName, avatar, fileName: unique(want), messages, metadata: { ...srcMeta, main_chat: 源名 } });
+await ctx.openCharacterChat(want);
 ```
 
 - `label` 来自绑定记录（`1-42幕 台球` / `全部`）；外部绑定的聊天没有 `label`，退化成 `<书名> - <N>幕 <幕名> 分支`
 - `<N>幕` 里的 N 是**整本幕号**，不是楼层号 —— `offset > 0` 的聊天里两者不同，文件名该记幕号
 - 幕名跟「楼层标题」设置走（去编号模式下去掉「第12章」）
-- `/api/chats/rename` 在**目标名已存在时直接 400**，所以先查缓存列表做唯一化
-- 代价：`renameChat` 内部会 `reloadCurrentChat()` 再拉一次——但分支聊天是被截断的小聊天，代价可控
+- 源聊天的 `chat_metadata`（世界书、作者注释、系统提示）整份继承，只把 `integrity` 换成新的 uuid
+- 唯一化靠缓存里的聊天文件名列表（`uniqueName`）
+
+**为什么不用 `/branch-create`：**
+
+| 问题 | 说明 |
+|---|---|
+| 名字 | 它自己生成 `<源名> - Branch #1`，不接受指定名，只能建完再 `renameChat` |
+| rename 很脆 | `/api/chats/rename` 要求「源文件在、目标文件不在」，任一条不满足就 400；而 ST 只弹一句 `An error has occurred. Chat was not renamed.`，**不抛异常** |
+| 参数坑 | `executeSlashCommandsWithOptions` 返回的是 `SlashCommandClosureResult` 对象，直接 `String()` 会得到 `[object Object]`，于是 rename 的 `original_file` 变成 `[object Object].jsonl` —— 这正是以前报错的后台日志 |
+| 重复下载 | 它内部还会 `getExistingChatNames`（列目录逐个文件数条数）+ 再 `openCharacterChat` 一次 |
+
+直接写盘这条路和「导出到聊天记录」共用同一个 `writeChat`（写完回读核对行数），
+少 1 次整份下载、2 次写盘、1 次目录全扫，也不会再出现改不动的名字。
 
 ---
 
@@ -320,10 +334,10 @@ await ctx.renameChat(branchName, unique(want));      // 重名加 #2；服务端
 |---|---|
 | `selectCharacterById` | 加载角色 / 聊天列表 / 世界书 |
 | `openCharacterChat` | `clearChat`（**先存当前聊天**）→ `/api/chats/get`（**整份下载**）→ `createOrEditCharacter`（POST 角色）→ 全量重渲染 |
-| `/branch-create N` | `getExistingChatNames`（**列目录、逐个文件读一遍数条数**）→ `saveChat`（序列化到第 N 楼写盘） |
+| 改名 | `renameChat` → `/api/chats/rename` → 再 `reloadCurrentChat`（又一次整份下载） |
 | 跳分支 | `openCharacterChat(分支名)` → 又一次 读 + 写 + 写 |
 
-即 **2 次整份下载 + 3 次写盘 + 1 次目录全扫**。
+即 **2 次整份下载 + 3 次写盘 + 1 次目录全扫**（`/branch-create` 内部还要列目录逐个文件数条数）。
 
 ### 改法
 
@@ -336,13 +350,18 @@ await ctx.renameChat(branchName, unique(want));      // 重名加 #2；服务端
 | O5 | 幕列表 / 正文面板的分支按钮按 `sceneRange` 截断，不给点了才报错的死按钮 | 一次白跑的建分支 |
 | O6 | 幕号靠 `sceneIndexMap` 一次建好，楼层号按绑定现算（`floorAt`），不重复 flatten 幕列表 | 每次重画列表都 flatten 一遍 |
 
-同聊天内连续建分支：**2 读 3 写 1 扫 → 1 扫 1 写 1 读**。
-跨聊天第一支省不掉（`/branch-create` 必须拿内存里那份 chat）。
+| O7 | 分支直接写盘（`writeChat`），名字一次到位 | 一次 rename + 一次 reload |
+
+同聊天内建分支：**2 读 3 写 1 扫 → 1 写 1 读**（读是 `openCharacterChat` 自己那次）。
+跨聊天第一次也只要多一次 `/api/chats/get`（源聊天不在内存里），不再有 rename 那一轮。
 
 ### 已知代价
 
 - 分支确认页多一次整份下载（用户明确要求看真实楼层）。当前就在那份聊天里时 0 次。
 - 每幕导出后直接打开 = 1 读 + 2 写（用户明确要求跳过去）。
+- 打开聊天那一下绕不过 ST：`openCharacterChat` 会 `clearChat` → `getChat`（整份下载）→
+  `createOrEditCharacter`（POST + 全量重渲染）。楼层多的聊天几秒钟正常，
+  所以那段时间用整页遮罩 + 一句「正在打开新聊天…」告诉用户别乱点。
 
 ---
 

@@ -18,12 +18,12 @@ import { createSources } from './lib/dock-sources.js';
 import { createDbRetry } from './lib/db-retry.js';
 import { isSynthetic } from './lib/synthetic.js';
 import * as bindingsLib from './lib/bindings.js';
-import { flattenScenes, filterByChapter, listVolumes, sceneLabel } from './lib/scenes.js';
+import { flattenScenes, filterByChapter, listVolumes, sceneLabel, sceneText } from './lib/scenes.js';
 
 const ctxOf = () => window.SillyTavern.getContext();
 
 /** 版本号：改这里要同时改 manifest.json，test/meta-harness.mjs 会对不上就报错。 */
-const VERSION = '2.3.0';
+const VERSION = '2.3.1';
 /** 面板上显示的品牌：主名 + 副名（副名只说明它联动谁，不写"剧情"两个字）。 */
 const BRAND = '分幕联动';
 const BRAND_SUB = 'LoreCodex × 数据库';
@@ -81,6 +81,15 @@ const TITLE_MODES = [
     { id: 'full', name: '加完整标题（第28章 强化“吸掌”）' },
     { id: 'bare', name: '加标题但去掉编号（强化“吸掌”）' },
 ];
+
+/**
+ * 当前列表里的幕行（搜索只切 display，不重建 DOM）。
+ * 一本书动辄两千幕，重建一次光强制重排就 1 秒，手机上等于卡死。
+ */
+let sceneRows = [];
+/** 卷头 / 章头，整组被筛掉时要跟着藏 */
+let sceneHeads = [];
+let sceneFilterTimer = 0;
 
 // 皮肤：auto 完全跟随酒馆主题，其余是自带配色（只覆盖 --sf-* 变量），custom 用用户自己写的 CSS
 const THEMES = [
@@ -233,11 +242,15 @@ function structureReport(pack) {
 }
 
 let scopedCache = { pack: null, scope: '', from: '', to: '', chapter: '', list: null };
-/** 当前分卷 + 章节范围内的幕（带正文）。同一组参数只拍一次。 */
+/**
+ * 当前分卷 + 章节范围内的幕。
+ * **不拼正文** —— 正文由 sceneTextOf 按需拼（右栏预览、真正写盘的那几幕）。
+ * 同一组参数只拍一次。
+ */
 function scopedScenes(pack, scope, from, to, chapter = '') {
     const c = scopedCache;
     if (c.pack === pack && c.scope === scope && c.from === from && c.to === to && c.chapter === chapter && c.list) return c.list;
-    let list = filterByChapter(flattenScenes(pack, scope), from, to);
+    let list = filterByChapter(flattenScenes(pack, scope, { withText: false }), from, to);
     if (chapter) list = list.filter((s) => String(s.arcTitle || '') === chapter);
     scopedCache = { pack, scope, from, to, chapter, list };
     return list;
@@ -732,11 +745,25 @@ function currentChapRules() {
     return rulesLib.activeRules(state.rules);
 }
 
+/**
+ * 一幕的正文，**用到才拼**，拼完缓存在幕对象上。
+ *
+ * 以前 flattenScenes 一次把整本书的正文都拼出来（几十万到上百万字符），
+ * 打开书库管理面板光这一步就要几百毫秒；而真正要正文的地方只有两个：
+ * 右栏正文预览、写进聊天记录的那几幕。搜索、计数、列表全都只认 hasText。
+ */
+function sceneTextOf(scene) {
+    if (!scene) return '';
+    if (scene._text === undefined) scene._text = sceneText(state.pack, scene);
+    return scene._text;
+}
+
 /** 按「楼层标题」设置拼一层楼的内容（mode 不传就用当前导出设置）。 */
 function floorText(scene, mode = state.titleMode) {
-    if (mode === 'full') return `${sceneLabel(scene, { full: true })}\n\n${scene.text}`;
-    if (mode === 'bare') return `${sceneLabel(scene)}\n\n${scene.text}`;
-    return scene.text;
+    const body = sceneTextOf(scene);
+    if (mode === 'full') return `${sceneLabel(scene, { full: true })}\n\n${body}`;
+    if (mode === 'bare') return `${sceneLabel(scene)}\n\n${body}`;
+    return body;
 }
 
 /**
@@ -1110,7 +1137,7 @@ function renderDetail() {
         <div class="sf-scene-bar">
             <div class="sf-scene-search">
                 <i class="fa-solid fa-magnifying-glass"></i>
-                <input id="sf_scene_q" class="text_pole" type="search" autocomplete="off" placeholder="搜标题 / 标签 / 楼层号" value="${esc(state.sceneQuery)}" />
+                <input id="sf_scene_q" class="text_pole" type="search" autocomplete="off" placeholder="按卷 / 章 / 幕名 / 标签搜索" value="${esc(state.sceneQuery)}" />
             </div>
             ${rangeHtml}
         </div>
@@ -1133,9 +1160,10 @@ function renderDetail() {
 
     $('#sf_adopt').on('click', adoptCurrent);
 
+    // 搜索只切 display，不重建列表 —— 一本书两千幕时重建一次要 1 秒以上
     $('#sf_scene_q').on('input', function () {
         state.sceneQuery = String($(this).val() || '');
-        renderScenes();
+        scheduleSceneFilter();
     });
     $('#sf_scene_showall').on('click', function () {
         state.exportFrom = '';
@@ -1167,10 +1195,6 @@ function renderScenes() {
     const $box = $('#sf_scenes');
     if (!$box.length) return;
     const list = state.exportSet || [];
-    const q = String(state.sceneQuery || '').trim();
-    const qLower = q.toLowerCase();
-    const chapQuery = chapterQueryNumber(q);
-    const numeric = chapQuery === null && /^[0-9]+$/.test(q);
     const b = state.binding;
     const canBranch = !!b && !b.gone;
     const totalScenes = exportableScenes();
@@ -1200,7 +1224,6 @@ function renderScenes() {
         const si = sceneIndexOf(s, i);          // 整本第几幕（0 基）
         const no = si + 1;                      // 给人看的幕号（1 起）
         const floor = canBranch ? bindingsLib.floorAt(b, si, totalScenes) : null;
-        if (q && !sceneHit(s, no, floor, { q, qLower, chapQuery, numeric })) return;
 
         if ((s.series || '') !== lastSeries) {
             flushArc();
@@ -1224,12 +1247,12 @@ function renderScenes() {
         }
 
         const active = i === state.sceneIndex ? ' active' : '';
-        const over = canBranch && !!s.text && floor === null;
+        const over = canBranch && !!s.hasText && floor === null;
         const branch = floor !== null
             ? `<button type="button" class="sf-scene-branch" data-si="${si}" title="在第 ${floor} 楼新建分支"><i class="fa-solid fa-code-branch"></i></button>`
             : '';
         // 导出放在分支右边：分支按钮位置固定，导出永远在它外侧
-        const exp = s.text
+        const exp = s.hasText
             ? `<button type="button" class="sf-scene-exp" data-i="${i}" title="导出第 1 幕到这一幕"><i class="fa-solid fa-file-export"></i></button>`
             : '';
         // 章头已经写了章名：行里别再重复一遍章号。
@@ -1242,7 +1265,7 @@ function renderScenes() {
             : '';
         arcBuf.push({
             chars: s.chars,
-            html: `<div class="sf-scene${active}${over ? ' is-over' : ''}" data-i="${i}" role="button" tabindex="0" title="${esc(rowTitle)}">
+            html: `<div class="sf-scene${active}${over ? ' is-over' : ''}" data-i="${i}" data-no="${no}" data-floor="${floor === null ? '' : floor}" role="button" tabindex="0" title="${esc(rowTitle)}">
                 <span class="sf-scene-no">${no}</span>
                 <span class="sf-scene-title">${esc(rowTitle)}</span>
                 ${tagsHtml}
@@ -1254,27 +1277,117 @@ function renderScenes() {
     flushArc();
 
     if (!parts.length) {
+        sceneRows = [];
+        sceneHeads = [];
         $box.html(list.length
             ? '<div class="sf-empty">没有匹配的幕，换个关键词。</div>'
             : '<div class="sf-empty">当前范围内没有幕 —— 换个分卷，或点「全部」清掉章节范围。</div>');
-    } else {
-        $box.html(parts.join(''));
+        return;
     }
-    $box.find('.sf-scene').on('click', function () {
+    $box.html(parts.join(''));
+    indexSceneRows($box, list);
+    applySceneFilter();
+    bindSceneEvents($box);
+}
+
+/**
+ * 把刚插进去的那一堆行收进 sceneRows：搜索时只切 class，不再碰 innerHTML。
+ * 顺手记下每行属于哪个卷头 / 章头，好让「整组都被筛掉」的组头跟着一起藏。
+ */
+function indexSceneRows($box, list) {
+    sceneRows = [];
+    sceneHeads = [];
+    let volHead = null;
+    let arcHead = null;
+    const kids = $box[0]?.children || [];
+    for (let k = 0; k < kids.length; k += 1) {
+        const el = kids[k];
+        if (el.classList.contains('sf-vol-head')) {
+            volHead = el;
+            arcHead = null;
+            sceneHeads.push(el);
+            continue;
+        }
+        if (el.classList.contains('sf-arc-head')) {
+            arcHead = el;
+            sceneHeads.push(el);
+            continue;
+        }
+        if (!el.classList.contains('sf-scene')) continue;
+        const i = Number(el.dataset.i);
+        const scene = list[i];
+        if (!scene) continue;
+        sceneRows.push({
+            el,
+            scene,
+            no: Number(el.dataset.no) || i + 1,
+            floor: el.dataset.floor === '' ? null : Number(el.dataset.floor),
+            volHead,
+            arcHead,
+        });
+    }
+}
+
+/**
+ * 按当前关键词把行藏起来。
+ * 只改 display，2000 行也就几毫秒；以前每敲一个字都重建一次 DOM，
+ * 光强制重排就 1 秒多，手机上基本没法用。
+ */
+function applySceneFilter() {
+    const $box = $('#sf_scenes');
+    if (!$box.length || !sceneRows.length) return;
+    const q = String(state.sceneQuery || '').trim();
+    const qLower = q.toLowerCase();
+    const chapQuery = chapterQueryNumber(q);
+    const numeric = chapQuery === null && /^[0-9]+$/.test(q);
+    const keep = new Set();
+    let shown = 0;
+    for (let k = 0; k < sceneRows.length; k += 1) {
+        const row = sceneRows[k];
+        const hit = !q || sceneHit(row, q, qLower, chapQuery, numeric);
+        if (hit) {
+            shown += 1;
+            if (row.volHead) keep.add(row.volHead);
+            if (row.arcHead) keep.add(row.arcHead);
+        }
+        row.el.classList.toggle('sf-off', !hit);
+    }
+    for (let k = 0; k < sceneHeads.length; k += 1) {
+        sceneHeads[k].classList.toggle('sf-off', !keep.has(sceneHeads[k]));
+    }
+    let $empty = $box.children('#sf_scene_empty');
+    if (!shown) {
+        if (!$empty.length) $empty = $('<div id="sf_scene_empty" class="sf-empty"></div>').appendTo($box);
+        $empty.text('没有匹配的幕，换个关键词。');
+    } else if ($empty.length) {
+        $empty.remove();
+    }
+}
+
+/** 搜索框防抖：连打几个字只筛一次 */
+function scheduleSceneFilter() {
+    clearTimeout(sceneFilterTimer);
+    sceneFilterTimer = setTimeout(applySceneFilter, 80);
+}
+
+/** 事件用委托挂在容器上：2000 行不用一个个绑 */
+function bindSceneEvents($box) {
+    $box.off('.sfscene');
+    $box.on('click.sfscene', '.sf-scene', function () {
         selectScene(Number($(this).data('i')));
     });
-    $box.find('.sf-arc-head').on('click', function () {
+    $box.on('click.sfscene', '.sf-arc-head', function () {
         const arc = String($(this).data('arc') || '');
         if (!arc) return;
         state.chapterOnly = state.chapterOnly === arc ? '' : arc;
         resetSelection();
         renderDetail();
     });
-    $box.find('.sf-scene-branch').on('click', function (e) {
+    $box.on('click.sfscene', '.sf-scene-branch', function (e) {
         e.stopPropagation();
         createBranchAt(Number($(this).data('si')));
     });
-    $box.find('.sf-scene-exp').on('click', function (e) {
+    $box.on('click.sfscene', '.sf-scene-exp', function (e) {
         e.stopPropagation();
         const i = Number($(this).data('i'));
         const scene = (state.exportSet || [])[i];
@@ -1290,22 +1403,42 @@ function chapterQueryNumber(q) {
     return Number.isFinite(n) && n > 0 ? n : null;
 }
 
-/** 一条幕行要不要留下（搜索框那套规则：幕名 / 章名 / 卷名 / 标签 / 幕号 / 楼层号） */
-function sceneHit(s, no, floor, ctx) {
-    const { q, qLower, chapQuery, numeric } = ctx;
-    const inTags = Array.isArray(s.tags) && s.tags.some((t) => String(t || '').toLowerCase().includes(qLower));
+/**
+ * 一条幕行要不要留下。
+ * 搜索口径（搜索框的 placeholder 说的就是这几样）：
+ *   · 卷名（分卷）
+ *   · 章名 / 「第5章」「5章」「第五章」（按章号）
+ *   · 幕名（没幕名的幕用它的显示名，也就是「章名 2」这种）
+ *   · 标签（LoreCodex 的 tone_tags）
+ *   · 纯数字时再认幕号前缀和楼层号
+ * 命中串第一次算完就缓存在行上：两千行每敲一个字都要比一遍，现场拼字符串太亏。
+ */
+function rowHay(row) {
+    if (row.hay !== undefined) return row.hay;
+    const s = row.scene;
+    const bits = [
+        s.title,
+        s.arcTitle,
+        s.series,
+        sceneLabel(s),
+        ...(Array.isArray(s.tags) ? s.tags : []),
+        row.floor === null ? '' : String(row.floor),
+    ];
+    row.hay = bits.filter(Boolean).join('\n').toLowerCase();
+    return row.hay;
+}
+
+function sceneHit(row, q, qLower, chapQuery, numeric) {
     // 「第5章」：按章号筛，只留这一章的幕
     if (chapQuery !== null) {
-        if (Number(s.chapNum) === chapQuery) return true;
-        return String(s.title || '').toLowerCase().includes(qLower) || inTags;
+        return Number(row.scene.chapNum) === chapQuery || rowHay(row).includes(qLower);
     }
     if (numeric) {
-        return String(no) === q || String(no).startsWith(q) || (floor !== null && String(floor) === q);
+        return String(row.no) === q
+            || String(row.no).startsWith(q)
+            || (row.floor !== null && String(row.floor) === q);
     }
-    return String(s.title || '').toLowerCase().includes(qLower)
-        || String(s.arcTitle || '').toLowerCase().includes(qLower)
-        || String(s.series || '').toLowerCase().includes(qLower)
-        || inTags;
+    return rowHay(row).includes(qLower);
 }
 
 /** 选中一幕：只更新高亮和右侧正文，不重排列表（否则手机上一刷新就跳回顶部）。 */
@@ -1314,10 +1447,14 @@ function selectScene(i) {
     if (!Number.isInteger(i) || i < 0 || !list[i]) return;
     state.sceneIndex = i;
     state.readerOpen = true;
-    $('#sf_scenes .sf-scene').removeClass('active').filter(`[data-i="${i}"]`).addClass('active');
-    renderReader();
+    // 只找上一个选中的那一行，别去扫两千行
+    $('#sf_scenes .sf-scene.active').removeClass('active');
     const el = document.querySelector(`#sf_scenes .sf-scene[data-i="${i}"]`);
-    if (el) keepRowVisible(el);
+    if (el) {
+        el.classList.add('active');
+        keepRowVisible(el);
+    }
+    renderReader();
     const body = document.getElementById('sf_reader_body');
     if (body) body.scrollTop = 0;
 }
@@ -1356,12 +1493,12 @@ function renderReader() {
     $('#sf_reader_tags').html(cur && Array.isArray(cur.tags) && cur.tags.length
         ? cur.tags.map((t) => `<span class="sf-scene-tag">${esc(t)}</span>`).join('')
         : '').toggleClass('sf-hidden', !(cur && Array.isArray(cur.tags) && cur.tags.length));
-    $('#sf_reader_body').text(cur ? cur.text : '点任意一幕，正文显示在这里。').toggleClass('is-empty', !cur);
+    $('#sf_reader_body').text(cur ? sceneTextOf(cur) : '点任意一幕，正文显示在这里。').toggleClass('is-empty', !cur);
     $('#sf_prev').prop('disabled', !cur || state.sceneIndex <= 0);
     $('#sf_next').prop('disabled', !cur || state.sceneIndex >= list.length - 1);
-    const canBranch = !!state.binding && !state.binding.gone && !!cur && !!cur.text && curFloor !== null;
+    const canBranch = !!state.binding && !state.binding.gone && !!cur && !!cur.hasText && curFloor !== null;
     $('#sf_reader_exp')
-        .toggleClass('sf-hidden', !(cur && cur.text))
+        .toggleClass('sf-hidden', !(cur && cur.hasText))
         .attr('title', cur ? `导出第 1 幕到「${curName}」` : '导出到这一幕');
     $('#sf_reader_branch')
         .toggleClass('sf-hidden', !canBranch)
@@ -2060,13 +2197,19 @@ function confirmBind({ bookName, fileName, charName, floors, scenes, others, pre
                     <div id="sf_bind_custom" class="sf-bind-custom is-off">
                         <div class="sf-bind-line">
                             <span>楼层</span>
-                            第 <input id="sf_bind_f1" class="text_pole sf-num-in" type="number" min="1" max="${totalFloors}" step="1" value="1" />
-                            至 <input id="sf_bind_f2" class="text_pole sf-num-in" type="number" min="1" max="${totalFloors}" step="1" value="${totalFloors}" /> 楼
+                            <span class="sf-range-txt">第</span>
+                            <input id="sf_bind_f1" class="text_pole sf-range-num" type="number" min="1" max="${totalFloors}" step="1" inputmode="numeric" value="1" />
+                            <span class="sf-range-txt">–</span>
+                            <input id="sf_bind_f2" class="text_pole sf-range-num" type="number" min="1" max="${totalFloors}" step="1" inputmode="numeric" value="${totalFloors}" />
+                            <span class="sf-range-txt">楼</span>
                         </div>
                         <div class="sf-bind-line">
                             <span>对应</span>
-                            第 <input id="sf_bind_s1" class="text_pole sf-num-in" type="number" min="1" max="${totalScenes}" step="1" value="${defSceneStart}" />
-                            至 <input id="sf_bind_s2" class="text_pole sf-num-in" type="number" min="1" max="${totalScenes}" step="1" value="${defSceneEnd}" /> 幕
+                            <span class="sf-range-txt">第</span>
+                            <input id="sf_bind_s1" class="text_pole sf-range-num" type="number" min="1" max="${totalScenes}" step="1" inputmode="numeric" value="${defSceneStart}" />
+                            <span class="sf-range-txt">–</span>
+                            <input id="sf_bind_s2" class="text_pole sf-range-num" type="number" min="1" max="${totalScenes}" step="1" inputmode="numeric" value="${defSceneEnd}" />
+                            <span class="sf-range-txt">幕</span>
                         </div>
                     </div>
                     <div id="sf_bind_cmp_live" class="sf-dlg-note"></div>
@@ -2132,12 +2275,44 @@ function confirmBind({ bookName, fileName, charName, floors, scenes, others, pre
             $('#sf_bind_cmp_live').text(text).toggleClass('is-warn', !pairs);
         };
         paint();
+        /**
+         * 四个数字框只收整数，超出范围就夹回来。
+         * 放在 change / blur 上：输入中途（先敲个 0、或者正打到一半）不打断用户。
+         */
+        const clampInputs = () => {
+            [
+                ['#sf_bind_f1', totalFloors, 1],
+                ['#sf_bind_f2', totalFloors, totalFloors],
+                ['#sf_bind_s1', totalScenes, defSceneStart],
+                ['#sf_bind_s2', totalScenes, defSceneEnd],
+            ].forEach(([sel, max, fallback]) => {
+                const $in = $(sel);
+                const raw = String($in.val() || '').trim();
+                if (!raw) {
+                    if (String($in.val() || '') !== '') $in.val('');
+                    else if (String(fallback) !== String($in.val())) $in.val(fallback);
+                    return;
+                }
+                // 先按数字读：'-3' 去掉符号会变成 3，那就夹不回来了
+                const n0 = Number(raw);
+                const n = Math.min(
+                    Math.max(1, Number.isFinite(n0) ? Math.round(n0) : (Number(raw.replace(/[^0-9]/g, '')) || 1)),
+                    Math.max(1, max),
+                );
+                if (String(n) !== String($in.val())) $in.val(n);
+            });
+        };
         $('#sf_bind_dlg').on('input change', 'input', paint);
+        $('#sf_bind_dlg').on('change blur', '.sf-range-num', () => {
+            clampInputs();
+            paint();
+        });
         $('#sf_bind_dlg').on('change', 'input[name="sf_bind_mode"]', paint);
 
         $('#sf_bind_close, #sf_bind_cancel').on('click', () => finish(null));
         $('#sf_bind_dlg').on('click', function (e) { if (e.target.id === 'sf_bind_dlg') finish(null); });
         $('#sf_bind_ok').on('click', () => {
+            clampInputs();
             const m = readMap();
             finish({ floorStart: m.floorStart, offset: m.offset, sceneCount: m.sceneCount });
         });
@@ -2228,19 +2403,28 @@ async function switchBinding(fileName) {
 }
 
 /**
- * 忙的那一层遮罩：把整页盖住，直到事情办完。
+ * 忙的那一层遮罩：把整页盖住（模糊 + 不可点），正中间一块板子写正在干什么。
  *
- * 建分支要切角色卡、换聊天文件、再调 /branch-create —— 中间有几百毫秒到几秒是
- * 「半个状态」：角色卡已经换了但聊天还没打开。这时候用户去点别的书库、点删除、
- * 再点一次建分支，都会踩到半截的上下文。所以直接盖住，只留一句正在干什么。
+ * 导出 / 建分支中间有几百毫秒到几秒是「半个状态」：文件已经写进去了但页面还没切过去。
+ * 这时候用户去点别的书库、点删除、再点一次导出，都会踩到半截的上下文。
+ * 所以直接盖住 —— 位置固定在视口正中，不随页面滚动，鼠标/触摸全被它吃掉。
  */
-function showBusy(text) {
-    hideBusy();
+function showBusy(text, title = '') {
+    const $old = $('#sf_busy');
+    // 同一次操作里会连着换几句提示，别每次都拆了重搭（会闪）
+    if ($old.length) {
+        $old.find('.sf-busy-text').text(text);
+        if (title) $old.find('.sf-busy-title').text(title).toggleClass('sf-hidden', !title);
+        return;
+    }
     $('body').addClass('sf-busy-open').append(
         `<div id="sf_busy" class="sf-busy" role="alertdialog" aria-busy="true" aria-live="polite">
             <div class="sf-busy-box">
                 <span class="sf-spinner" aria-hidden="true"></span>
-                <span class="sf-busy-text">${esc(text)}</span>
+                <span class="sf-busy-lines">
+                    <b class="sf-busy-title${title ? '' : ' sf-hidden'}">${esc(title)}</b>
+                    <span class="sf-busy-text">${esc(text)}</span>
+                </span>
             </div>
         </div>`,
     );
@@ -2285,10 +2469,11 @@ function buildChatMessages(scenes, charName, now, titleMode) {
  * 写一份聊天文件，写完回读确认。
  * 头部照 ST 自己的 saveChat 写：user_name / character_name 固定 'unused'，
  * chat_metadata.integrity 必须自带一个 uuid，否则 ST 载入后会重新生成并报完整性告警。
+ * metadata 用来继承源聊天的设置（建分支时要带上，不然新分支会丢世界书 / 作者注释）。
  */
-async function writeChat({ charName, avatar, fileName, messages }) {
+async function writeChat({ charName, avatar, fileName, messages, metadata = null }) {
     const header = {
-        chat_metadata: { integrity: uuidv4() },
+        chat_metadata: { ...(metadata || {}), integrity: uuidv4() },
         user_name: 'unused',
         character_name: 'unused',
     };
@@ -2362,7 +2547,7 @@ async function exportScenes({ scenes, titleMode, label, bind, offset = 0, openAf
     );
     const messages = buildChatMessages(scenes, charName, now, titleMode);
 
-    showBusy(`正在写入 ${messages.length} 层…`);
+    showBusy(`正在写入 ${messages.length} 层…`, '导出到聊天记录');
     try {
         await writeChat({ charName, avatar: char.avatar, fileName, messages });
 
@@ -2382,7 +2567,9 @@ async function exportScenes({ scenes, titleMode, label, bind, offset = 0, openAf
         }
 
         if (openAfter) {
-            showBusy('正在打开新聊天…');
+            // 先把管理面板收掉：不然聊天切过去了，用户眼里还是那块盖住半个屏幕的弹窗
+            closeManager();
+            showBusy('正在打开新聊天…', '导出到聊天记录');
             await ctx.openCharacterChat(fileName);
             const loaded = ctxOf().chat?.length ?? 0;
             if (loaded !== messages.length) {
@@ -2432,7 +2619,9 @@ async function runExport() {
     state.titleMode = picked.titleMode;
     persistSettings();
 
-    const scenes = filterByChapter(flattenScenes(pack, picked.scope), picked.from, picked.to).filter((s) => s.text);
+    // 先筛后拼：只有真要写进聊天的那几幕才拼正文（以前整卷拼一遍再筛）
+    const scenes = filterByChapter(flattenScenes(pack, picked.scope, { withText: false }), picked.from, picked.to)
+        .filter((s) => s.hasText);
     if (!scenes.length) {
         toast('warning', '这个范围内没有可导出的幕。');
         return;
@@ -2480,6 +2669,8 @@ function openExportDialog(packArg = null) {
         const charName = String(char.name || ctx.name2 || 'Character');
         const vols = listVolumes(pack);
         const all = exportableList(pack);
+        // 章节输入框的上限：整本里最大的章号（章号按卷重编时也够用，只是个兜底上限）
+        const maxChap = all.reduce((m, s) => Math.max(m, Number(s.chapNum) || 0), 0) || 9999;
         const draft = {
             scope: state.scope,
             from: state.exportFrom,
@@ -2522,8 +2713,11 @@ function openExportDialog(packArg = null) {
                     <div class="sf-exp-field">
                         <span>章节</span>
                         <div class="sf-exp-range">
-                            第 <input id="sf_exp_from" class="text_pole" type="number" min="0" step="1" placeholder="起" value="${esc(draft.from)}" />
-                            至 <input id="sf_exp_to" class="text_pole" type="number" min="0" step="1" placeholder="止" value="${esc(draft.to)}" /> 章
+                            <span class="sf-range-txt">第</span>
+                            <input id="sf_exp_from" class="text_pole sf-range-num" type="number" min="1" max="${maxChap}" step="1" inputmode="numeric" placeholder="起" value="${esc(draft.from)}" />
+                            <span class="sf-range-txt">–</span>
+                            <input id="sf_exp_to" class="text_pole sf-range-num" type="number" min="1" max="${maxChap}" step="1" inputmode="numeric" placeholder="末" value="${esc(draft.to)}" />
+                            <span class="sf-range-txt">章</span>
                             <button type="button" id="sf_exp_all" class="menu_button sf-btn-sm">全部</button>
                         </div>
                     </div>
@@ -2581,6 +2775,28 @@ function openExportDialog(packArg = null) {
             $('#sf_exp_ok').prop('disabled', !picked.length);
         };
 
+        /**
+         * 只留整数、夹在 1..maxChap 之间。
+         * 放在 change / blur 上做：输入中途（先敲个 0、或者正打到一半）不打断用户。
+         */
+        const clampExp = () => {
+            for (const sel of ['#sf_exp_from', '#sf_exp_to']) {
+                const $in = $(sel);
+                const raw = String($in.val() || '').trim();
+                if (!raw) {
+                    if (String($in.val() || '') !== '') $in.val('');
+                    continue;
+                }
+                // 先按数字读：'-3' 去掉符号会变成 3，那就夹不回来了
+                const n0 = Number(raw);
+                const n = Math.min(
+                    Math.max(1, Number.isFinite(n0) ? Math.round(n0) : (Number(raw.replace(/[^0-9]/g, '')) || 1)),
+                    maxChap,
+                );
+                if (String(n) !== String($in.val())) $in.val(n);
+            }
+        };
+
         paint();
         $('#sf_exp_scope').on('change', paint);
         $('#sf_exp_all').on('click', () => {
@@ -2593,12 +2809,17 @@ function openExportDialog(packArg = null) {
             clearTimeout(timer);
             timer = setTimeout(paint, 180);
         });
-        $('#sf_exp_from, #sf_exp_to').on('change', paint);
+        $('#sf_exp_from, #sf_exp_to').on('change blur', () => {
+            clearTimeout(timer);
+            clampExp();
+            paint();
+        });
         $('#sf_export_dlg').on('change', 'input[name="sf_exp_title"]', paint);
 
         $('#sf_exp_close, #sf_exp_cancel').on('click', () => finish(null));
         $('#sf_export_dlg').on('click', function (e) { if (e.target.id === 'sf_export_dlg') finish(null); });
         $('#sf_exp_ok').on('click', () => {
+            clampExp();
             readDraft();
             let f = Number(draft.from) || 0;
             let t = Number(draft.to) || 0;
@@ -2618,7 +2839,7 @@ function openExportDialog(packArg = null) {
  * 忽略分卷 / 章节范围 —— 文件名里的「1-42幕」说的就是整本书的第 1 到第 42 幕。
  */
 async function exportUpTo(scene) {
-    if (!scene || !scene.text) {
+    if (!scene || !scene.hasText) {
         toast('warning', '这一幕没有正文，没法导出。');
         return;
     }
@@ -2638,7 +2859,7 @@ async function exportUpTo(scene) {
         toast('warning', '书库结构变了，找不到这一幕，刷新页面再试。');
         return;
     }
-    const scenes = flattenScenes(pack, '').filter((s) => s.text).slice(0, at + 1);
+    const scenes = flattenScenes(pack, '', { withText: false }).filter((s) => s.hasText).slice(0, at + 1);
     if (!scenes.length) {
         toast('warning', '这一幕之前没有可导出的幕。');
         return;
@@ -2670,7 +2891,7 @@ function confirmExport({ scenes, label, rangeText, bind, offset = 0, total = 0, 
             return;
         }
         const charName = String(char.name || ctx.name2 || 'Character');
-        const chars = scenes.reduce((n, s) => n + (Number(s.chars) || String(s.text || '').length), 0);
+        const chars = scenes.reduce((n, s) => n + (Number(s.chars) || 0), 0);
         const fileName = bindingsLib.exportFileName(bookNameNow(), label, humanizedDateTime(Date.now()));
         const radios = TITLE_MODES.map((m) => `<label class="sf-radio"><input type="radio" name="sf_exp_title" value="${esc(m.id)}"${m.id === titleMode ? ' checked' : ''} /><span>${esc(m.name)}</span></label>`).join('');
         const span = total
@@ -2808,7 +3029,7 @@ function confirmBranch(sceneNo, floor, scene) {
             && Array.isArray(ctx.chat);
         if (alreadyOpen) {
             const mes = ctx.chat[floor]?.mes;
-            paint(mes, mes && scene && !String(mes).includes(String(scene.text || '').trim().slice(0, 40))
+            paint(mes, mes && scene && !String(mes).includes(String(sceneTextOf(scene) || '').trim().slice(0, 40))
                 ? '楼层内容和书里的幕不一致，以楼层为准。'
                 : '');
             return;
@@ -2827,26 +3048,31 @@ function confirmBranch(sceneNo, floor, scene) {
                 // data[0] 是头部，第 0 楼是 data[1]
                 const mes = Array.isArray(data) ? data[floor + 1]?.mes : '';
                 if (!mes) {
-                    paint(scene?.text, '读不到这一楼，下面按书里的幕显示。');
+                    paint(sceneTextOf(scene), '读不到这一楼，下面按书里的幕显示。');
                     return;
                 }
-                const bare = String(scene?.text || '').trim().slice(0, 40);
+                const bare = String(sceneTextOf(scene) || '').trim().slice(0, 40);
                 paint(mes, bare && !String(mes).includes(bare) ? '楼层内容和书里的幕不一致，以楼层为准。' : '');
             })
             .catch(() => {
                 if (ac.signal.aborted || done) return;
-                paint(scene?.text, '读不到这份聊天，下面按书里的幕显示。');
+                paint(sceneTextOf(scene), '读不到这份聊天，下面按书里的幕显示。');
             });
     });
 }
 
 /**
- * 在第 si 幕对应的楼层新建分支，建完改成本书的名字。
+ * 在第 si 幕对应的楼层新建分支。
  *
- * 原来慢在四段都有往返：切角色卡（读角色/聊天列表/世界书）→ 开聊天（先存当前、
- * 再整份下载、再 POST 角色、全量重渲染）→ /branch-create（列目录逐个文件数条数、
- * 序列化写到第 N 楼）→ 跳分支（又一读一写）。
- * 现在：已经在目标聊天里就跳过前两段（O2），切换聊天记录不自动跳转（O3）。
+ * 以前是「切角色卡 → 打开源聊天 → /branch-create → renameChat」四段，每段都有往返：
+ * 切卡要读角色/聊天列表/世界书，开聊天要整份下载再全量重渲染，/branch-create 会
+ * 列目录逐个文件数条数，最后 rename 还要再 reload 一次。慢，而且 rename 要求
+ * 「源文件在、目标文件不在」，中间任何一步岔了就只剩酒馆那句
+ * 「An error has occurred. Chat was not renamed」—— 而且它只弹窗、不抛异常，
+ * 于是我们还以为成功了。
+ *
+ * 现在：分支就是「源聊天截到第 floor 楼（含）」另存一份，名字一次到位。
+ * 源聊天正好开着就用内存里那份，一次下载都不用发。
  */
 async function createBranchAt(si) {
     const b = state.binding;
@@ -2869,78 +3095,79 @@ async function createBranchAt(si) {
     if (!ok) return;
 
     const ctx = ctxOf();
-    showBusy(`正在第 ${floor} 楼新建分支…`);
+    showBusy(`正在第 ${floor} 楼新建分支…`, '新建分支');
     try {
         const list = Array.isArray(ctx.characters) ? ctx.characters : [];
-        // O2：认角色卡比 avatar，不比数组下标（下标在角色增删后会错位）
+        // 认角色卡比 avatar，不比数组下标（下标在角色增删后会错位）
         const idx = b.avatar ? list.findIndex((c) => c && String(c.avatar || '') === String(b.avatar)) : -1;
         if (idx < 0) throw new Error('找不到这张角色卡，可能已经被删了');
         const charName = String(list[idx].name || b.charName || 'Character');
-        // ctx 是快照，切角色卡之后要重新取一次才看得到新的 characterId / chat
-        const openChat = () => {
-            const c = ctxOf();
-            const i = c.characterId;
-            return i === undefined || i === null || i === '' ? '' : String(c.characters?.[i]?.chat || '');
-        };
-        const openAvatar = () => {
-            const c = ctxOf();
-            const i = c.characterId;
-            return i === undefined || i === null || i === '' ? '' : String(c.characters?.[i]?.avatar || '');
-        };
+        const avatar = String(list[idx].avatar || b.avatar || '');
 
-        if (openAvatar() !== String(b.avatar || '')) await ctx.selectCharacterById(idx);
-        if (openChat() !== b.fileName) await ctx.openCharacterChat(b.fileName);
-        if (openChat() !== b.fileName) throw new Error(`打不开「${b.fileName}」，可能已经被删了`);
+        const curId = String(ctx.chatId || '').replace(/\.jsonl$/i, '');
+        const curAvatar = String(ctx.characters?.[ctx.characterId]?.avatar || '');
+        const sameChar = curAvatar === String(b.avatar || '');
+        const alreadyOpen = sameChar && curId === b.fileName
+            && Array.isArray(ctx.chat) && ctx.chat.length > 0;
 
-        const live = ctxOf().chat || [];
-        if (!live.length) throw new Error('这份聊天是空的，没法建分支');
-        if (floor >= live.length) throw new Error(`这份聊天只有 ${live.length} 层，没有第 ${floor} 楼`);
+        let rows;
+        let meta;
+        if (alreadyOpen) {
+            rows = ctx.chat;
+            meta = { ...(ctx.chatMetadata || {}) };
+        } else {
+            showBusy('正在读取源聊天…', '新建分支');
+            const resp = await fetch('/api/chats/get', {
+                method: 'POST',
+                headers: ctx.getRequestHeaders(),
+                body: JSON.stringify({ ch_name: charName, file_name: b.fileName, avatar_url: avatar }),
+            });
+            const data = resp.ok ? await resp.json() : null;
+            if (!Array.isArray(data) || data.length < 2) {
+                throw new Error(`读不到「${b.fileName}」，可能已经被删了`);
+            }
+            meta = { ...(data[0]?.chat_metadata || {}) };
+            rows = data.slice(1);   // data[0] 是头部
+        }
+        if (!rows.length) throw new Error('这份聊天是空的，没法建分支');
+        if (floor >= rows.length) throw new Error(`这份聊天只有 ${rows.length} 层，没有第 ${floor} 楼`);
 
-        const made = await ctx.executeSlashCommandsWithOptions(`/branch-create ${floor}`, { showOutput: false });
-        const auto = String(made || '').trim();
-        if (!auto) throw new Error('建分支失败，可能这一层已经不在了');
-
-        // /branch-create 不接受指定名字，只能建完再改
         const want = bindingsLib.uniqueName(
             bindingsLib.branchName(bookNameNow(), b.label, si + 1, sceneDisplayName(scene)),
-            await takenChatNames(charName, b.avatar),
+            await takenChatNames(charName, avatar),
         );
-        let finalName = auto;
-        try {
-            // renameChat 大约 4 秒才回来，失败只弹窗不抛 —— 所以改完必须回读确认，
-            // 不能一 await 完就当成功了（以前 toast 显示的是自动名，用户以为没改名）。
-            await ctx.renameChat(auto, want);
-            finalName = await waitForChatRename(idx, auto, want, 4000);
-            if (!finalName) {
-                toast('warning', `分支建好了，但改名没生效，酒馆里还是「${auto}」。可以直接在聊天列表里右键改名。`);
-                finalName = auto;
-            }
-        } catch (err) {
-            console.warn('[ActLink] 分支改名失败，保留 ST 自动生成的名字', err);
+        // 只截到第 floor 楼（含），每层浅拷贝一份：后面 ST 载入时不会再改到这里
+        const messages = rows.slice(0, floor + 1).map((m) => ({ ...m }));
+        showBusy(`正在写入 ${messages.length} 层…`, '新建分支');
+        await writeChat({
+            charName,
+            avatar,
+            fileName: want,
+            messages,
+            metadata: { ...meta, main_chat: b.fileName },
+        });
+
+        chatListCache.delete(String(avatar || charName));
+        // 绑定的是别的角色卡就先切过去 —— openCharacterChat 只认「当前角色卡」，
+        // 不切的话会把分支挂到用户正在看的另一张卡上
+        if (!sameChar) {
+            showBusy('正在切换角色卡…', '新建分支');
+            await ctx.selectCharacterById(idx);
         }
-        chatListCache.delete(String(b.avatar || charName));
-        if (finalName !== auto) toast('success', `已新建分支：${finalName}`);
+        showBusy('正在打开新分支…', '新建分支');
+        await ctx.openCharacterChat(want);
+        const loaded = ctxOf().chat?.length ?? 0;
+        if (loaded !== messages.length) {
+            toast('warning', `分支「${want}」已建好，但自动切换后只载入 ${loaded}/${messages.length} 层，请在聊天列表里手动打开它。`);
+        } else {
+            toast('success', `已新建分支：${want}`);
+        }
         closeManager();
     } catch (err) {
         toast('error', String(err?.message || err));
     } finally {
         hideBusy();
     }
-}
-
-/**
- * 等角色卡上的 chat 字段变成新名字。
- * ST 的 renameChat 先改名再回写角色卡，中间要 reloadCurrentChat，几秒钟很正常；
- * 返回 null 表示等到超时还没变（改名没成）。
- */
-async function waitForChatRename(idx, auto, want, timeoutMs = 4000) {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-        const cur = String(ctxOf().characters?.[idx]?.chat || '');
-        if (cur && cur !== auto) return cur;
-        await new Promise((r) => setTimeout(r, 120));
-    }
-    return null;
 }
 
 /**
