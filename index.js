@@ -23,7 +23,7 @@ import { flattenScenes, filterByChapter, listVolumes, sceneLabel, sceneText } fr
 const ctxOf = () => window.SillyTavern.getContext();
 
 /** 版本号：改这里要同时改 manifest.json，test/meta-harness.mjs 会对不上就报错。 */
-const VERSION = '2.3.1';
+const VERSION = '2.3.2';
 /** 面板上显示的品牌：主名 + 副名（副名只说明它联动谁，不写"剧情"两个字）。 */
 const BRAND = '分幕联动';
 const BRAND_SUB = 'LoreCodex × 数据库';
@@ -470,9 +470,16 @@ function onLoreLifecycle(ev) {
         case 'lore-enter':
             dock.run('lore', ev.via === 'early' ? '提前起跑' : '翻书中');
             break;
+        case 'lore-settled':
+            // 提前那一发自己结束了 —— 这时候酒馆可能还在等数据库，压根没来调拦截器。
+            // 先把 lore 按真实耗时标成完成，别让浮板的秒表跟着数据库一起跑。
+            dock.done('lore', { ok: ev.ok, err: ev.err, ms: ev.ms });
+            break;
         case 'lore-first':
-            // 壳里的第一趟出结果了 —— 这时浮板才知道要不要停下来问用户
-            dock.done('lore', { ok: ev.ok, err: ev.err });
+            // 壳里的第一趟出结果了 —— 这时浮板才知道要不要停下来问用户。
+            // force：提前那发自己结束时看不出静默超时（它不抛错、不 toastr），
+            // 只有这里能把它从「完成」改判成「失败」。
+            dock.done('lore', { ok: ev.ok, err: ev.err, force: true });
             break;
         case 'lore-retry':
             dock.run('lore', `第 ${ev.attempt + 1} 次尝试`);

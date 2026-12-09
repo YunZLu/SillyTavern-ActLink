@@ -357,9 +357,40 @@ test('A 状态机', 'A17 重跑途中点停止：立刻收，壳拿到 stop', as
     eq(d.tick(), 'close', '立刻收');
 });
 
+test('A 状态机', 'A18 完成时用外面量到的真实耗时，不被等数据库的那段污染', async () => {
+    const clock = makeClock();
+    const d = createDock({ now: clock.now });
+    openBoth(d, clock);
+    // 数据库还在跑，lore 自己 60 秒就完事了 —— 传 ms 就用 ms，不能拿 t0 差值
+    clock.advance(60000);
+    d.done('lore', { ok: true, ms: 60000 });
+    eq(d.snapshot().items.lore.status, 'ok', '该标成完成');
+    eq(d.snapshot().items.lore.elapsed, 60000, '耗时应该是检索自己的 60 秒');
+    clock.advance(50000);
+    eq(d.snapshot().items.lore.elapsed, 60000, '数据库又跑了 50 秒也不该加进来');
+});
+
+test('A 状态机', 'A19 先判成功、后到的权威结论说失败 → 只有 force 才允许改写', async () => {
+    const clock = makeClock();
+    const d = createDock({ now: clock.now });
+    openBoth(d, clock);
+    clock.advance(60000);
+    d.done('lore', { ok: true, ms: 60000 });
+    // 不带 force：晚到的结论一律忽略（气泡和事件会各报一次，不能翻来覆去）
+    d.done('lore', { ok: false, err: '晚到的失败' });
+    eq(d.snapshot().items.lore.status, 'ok', '没有 force 就不能把「完成」翻成「失败」');
+    // 带 force：静默超时只能等壳进拦截器才认得出，这时候必须能改判
+    d.done('lore', { ok: false, err: '跑了 90 秒，撞上限', force: true });
+    eq(d.snapshot().items.lore.status, 'failed', '带 force 才允许 ok→failed');
+    eq(d.snapshot().items.lore.elapsed, 60000, '改写状态不该改掉已经记下的耗时');
+    eq(d.snapshot().items.lore.err, '跑了 90 秒，撞上限', '失败原因要落上');
+    // 反过来（失败改成功）永远不允许
+    d.done('lore', { ok: true, force: true });
+    eq(d.snapshot().items.lore.status, 'failed', '失败不能被 force 改成成功');
+});
+
 // =====================================================================
-// B. 壳里的重试：停下来等 → 重试 → 结果赶在提示词被读走之前写回
-// =====================================================================
+// B. 壳里的重试：停下来等 → 重试 → 结果赶在提示词被读走之前写回// =====================================================================
 const KEY = 'loreCodexGenerateInterceptor';
 const chat = [];
 let textarea = '';
@@ -667,6 +698,63 @@ test('B 壳内重试', 'B12 秒回但没检索到东西（槽位空）→ 不能
     eq(r.promptValue, '', '槽位是空的');
     const first = events.find((e) => e.kind === 'lore-first');
     eq(first.ok, true, '没命中 ≠ 超时，跑得快就当成功');
+});
+
+test('B 壳内重试', 'B13 重试那一趟又撞 90 秒 → 同样要记成失败（以前会假成功）', async () => {
+    resetLore();
+    const real = globalThis.performance;
+    let clock = 0;
+    globalThis.performance = { now: () => clock };
+    lc.failPlan = ['fail'];                                 // 第一趟失败，逼出「重试」
+    lc.silent = true;                                       // 第二趟静默清空（不抛错、不 toastr）
+    lc.onCall = () => { if (lc.calls >= 2) clock += 90000; }; // 只有重试那一趟跑满 90 秒
+    try {
+        const events = [];
+        const off = onEvent((e) => events.push(e));
+        let asked = 0;
+        setDecider(async () => { asked += 1; return asked === 1 ? 'retry' : 'skip'; });
+        setEnabled(true);
+        const r = await sendTurn({ text: '重试也超时' });
+        off();
+
+        eq(lc.calls, 2, '应该真跑了两次');
+        eq(r.promptValue, '', '两趟都没结果，槽位应该是空的');
+        const bad = events.find((e) => e.kind === 'lore-retry-fail');
+        ok(!!bad, '重试撞静默超时必须报失败 —— 以前这里会被当成成功，压根没有这个事件');
+        ok(/90 秒/.test(String(bad.err || '')), `失败原因要说清是 90 秒：${bad.err}`);
+        ok(!events.some((e) => e.kind === 'lore-retry-ok'), '不能又报一次「重试成功」');
+    } finally {
+        globalThis.performance = real;
+    }
+});
+
+test('B 壳内重试', 'B14 数据库慢把「起跑到拦截器」拖过 88 秒，但检索自己只跑了 60 秒 → 不能误判超时', async () => {
+    resetLore();
+    const real = globalThis.performance;
+    let clock = 0;
+    globalThis.performance = { now: () => clock };
+    lc.silent = true;                                        // 没命中，槽位空
+    lc.onCall = () => { clock += 60000; };                   // 检索自己只跑了 60 秒
+    // 数据库那一段再拖 40 秒：起跑 → 拦截器 合计 100 秒，超过 88 秒阈值。
+    // 先 sleep 一拍，等检索自己那 60 秒结算完，再把这 40 秒加上去 —— 否则假时钟
+    // 会把 40 秒也算进检索的耗时里，测的就不是我们想测的东西了。
+    const slowDb = async () => { await sleep(20); clock += 40000; };
+    emitter.on('user_message_rendered', slowDb);
+    try {
+        const events = [];
+        const off = onEvent((e) => events.push(e));
+        setDecider(async () => 'continue');
+        setEnabled(true);
+        const r = await sendTurn({ text: '数据库很慢' });
+        off();
+
+        eq(r.promptValue, '', '没命中，槽位是空的');
+        const first = events.find((e) => e.kind === 'lore-first');
+        eq(first.ok, true, '检索自己 60 秒就跑完了，空槽位是「没命中」，不是撞上限');
+    } finally {
+        globalThis.performance = real;
+        emitter.removeListener('user_message_rendered', slowDb);
+    }
 });
 
 // =====================================================================
