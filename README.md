@@ -37,6 +37,10 @@ git clone https://github.com/YunZLu/SillyTavern-ActLink
 
 装完刷新页面，右侧扩展面板里会出现「分幕联动 · LoreCodex × 数据库」。
 
+> 目录名无所谓：clone 下来叫 `SillyTavern-ActLink`、叫 `actlink`、还是沿用旧名 `scene-forge`，酒馆都认
+> ——它扫的是 `manifest.json`。从旧版升级的话，设置会自己从 `scene_forge` 那个 key 搬到 `actlink`，
+> 书库（IndexedDB）原地不动。
+
 > 需要 SillyTavern 1.12.0 及以上（依赖 `ctx.openCharacterChat`）。
 
 ## 用法
