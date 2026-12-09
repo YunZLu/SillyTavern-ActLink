@@ -23,7 +23,7 @@ import { flattenScenes, filterByChapter, listVolumes, sceneLabel, sceneText } fr
 const ctxOf = () => window.SillyTavern.getContext();
 
 /** 版本号：改这里要同时改 manifest.json，test/meta-harness.mjs 会对不上就报错。 */
-const VERSION = '2.3.12';
+const VERSION = '2.3.13';
 /** 面板上显示的品牌：主名 + 副名（副名只说明它联动谁，不写"剧情"两个字）。 */
 const BRAND = '分幕联动';
 const BRAND_SUB = 'LoreCodex × 数据库';

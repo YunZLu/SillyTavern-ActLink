@@ -2813,7 +2813,8 @@ body.sf-dlg-open {
     box-sizing: border-box;
     min-width: 20em;
     max-width: min(96vw, 34em);
-    padding: 6px 10px;
+    /* 上边距比左右多一点：第一行（数据库）的提示贴着上边框看着憋 */
+    padding: 9px 11px 7px;
     border: 1px solid var(--sf-line);
     border-radius: var(--sf-radius-sm);
     background: var(--sf-bg);
@@ -2849,7 +2850,9 @@ body.sf-dlg-open {
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding-bottom: 2px;
+    /* 标题下面那条分隔线和第一行之间留一点空，别让「数据库」贴着线 */
+    padding-bottom: 5px;
+    margin-bottom: 1px;
     border-bottom: 1px solid var(--sf-line);
     opacity: 0.85;
 }
@@ -2872,7 +2875,8 @@ body.sf-dlg-open {
 .sf-dock-tools {
     display: flex;
     align-items: center;
-    gap: 6px;
+    /* 三颗按钮原来挤在 6px 里，「停止」和「重试」几乎连在一起；拉开到 9px */
+    gap: 9px;
     flex: 0 0 auto;
 }
 
@@ -3035,9 +3039,9 @@ body.sf-dlg-open {
         padding-bottom: 1px;
     }
 
-    /* 手机上三个按钮的文案会跟标题抢地方，收紧内边距和间距 */
+    /* 手机上三个按钮的文案会跟标题抢地方，收紧内边距和间距（但还是别让它们粘在一起） */
     .sf-dock-tools {
-        gap: 4px;
+        gap: 7px;
     }
 
     .sf-dock-act,

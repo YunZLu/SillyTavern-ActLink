@@ -72,13 +72,25 @@ ctx.substituteParams = (s) => String(s)
     .replace(/<USER>/gi, ctx.name1)
     .replace(/<BOT>/gi, ctx.name2);
 globalThis.window = { SillyTavern: { getContext: () => ctx } };
+/**
+ * 真实 LoreCodex 的「上次检索结果」面板（`#lorecodex_last_preview`，它 index.js:819）。
+ * 正常收尾的每一条路都会更新它，**abort 那条路不会** —— 我们就是靠这个分辨
+ * 「撞了上限」和「没命中」，所以测试台也得有它，否则验的还是旧的时间判据。
+ */
+const preview = { html: '' };
 globalThis.document = {
     getElementById: (id) => (id === 'send_textarea' ? { value: textarea } : null),
     // 真实 LoreCodex 用 .lorecodex-progress 标记「翻书那一趟还在跑」（startRetrievalProgress
     // 挂上、finally 里的 stopRetrievalProgress 摘掉）。默认不挂 —— 老用例都是按
     // 「没有进度条」写的（E4 就断言了这种情况下不该多调一次）。要验取消行为的用例
     // 自己把 lc.progressBar 置 true。
-    querySelector: (sel) => (sel === '.lorecodex-progress' && lc.progressBar ? { sel } : null),
+    querySelector: (sel) => {
+        if (sel === '.lorecodex-progress') return lc.progressBar ? { sel } : null;
+        if (sel === '#lorecodex_last_preview') {
+            return { get innerHTML() { return preview.html; } };
+        }
+        return null;
+    },
 };
 
 // ---------- 假 LoreCodex ----------
@@ -91,6 +103,8 @@ const lc = {
     progressBar: false,
     /** 撞它自己的上限：不抛错、不 toastr，只把注入位清空（真代码 1113-1136） */
     silent: false,
+    /** 真没命中：槽位也空，但结果面板会写「跳过注入」—— 跟 abort 的分界线 */
+    noHit: false,
     /** 检索那一趟结束前调一下，用来把假时钟推过 90 秒 */
     onRetrieval: null,
 };
@@ -135,14 +149,27 @@ async function runLoreRetrieval(chatArg, tag) {
         if (ctrl.signal.aborted) { lc.injected = ''; lc.log.push({ t: rel(), fn: 'retrieval', phase: 'aborted', tag }); return; }
         if (lc.onRetrieval) lc.onRetrieval();
         if (lc.silent) {
-            // 撞上限那一路：清空注入位，一声不响地正常返回
+            // 撞上限那一路：清空注入位，一声不响地正常返回。
+            // **不动结果面板** —— 真实代码 abort 分支在写 snapshot 之前就 return 了
             lc.injected = '';
             setSlot('');
             lc.log.push({ t: rel(), fn: 'retrieval', phase: 'silent-timeout', tag });
             return;
         }
+        if (lc.noHit) {
+            // 真没命中：槽位也是空的，但**结果面板会写「跳过注入」** —— 这是两者的分界
+            lc.injected = '';
+            setSlot('');
+            preview.html = '<span class="lorecodex-pill skip">跳过注入</span>';
+            lc.log.push({ t: rel(), fn: 'retrieval', phase: 'no-hit', tag });
+            return;
+        }
         lc.injected = `LORE(${hit?.mes || ''})`;
         setSlot(lc.injected);
+        // 正常收尾都会更新结果面板（命中 / 没命中都更新，见它 index.js:819-825）
+        preview.html = lc.injected
+            ? `<span class="lorecodex-pill hit">命中</span>${lc.injected}`
+            : '<span class="lorecodex-pill skip">跳过注入</span>';
         lc.log.push({ t: rel(), fn: 'retrieval', phase: 'injected', tag, value: lc.injected });
     } finally { lc.running = false; lc.activeAbort = null; }
 }
@@ -218,8 +245,9 @@ async function reset() {
     lc.calls = 0; lc.log.length = 0; lc.injected = ''; lc.sense = ''; lc.captured = null;
     lc.running = false; lc.activeAbort = null; lc.aborts = 0; lc.failOnce = false;
     lc.hang = false; lc.progressBar = false;
-    lc.silent = false; lc.onRetrieval = null;
+    lc.silent = false; lc.noHit = false; lc.onRetrieval = null;
     ctx.extensionPrompts = {};
+    preview.html = '';
     db.messageIndex = -1; db.rendered.length = 0; db.recallMs = 0; db.plotMs = 0; db.plotDoneAt = 0; db.lenAtPlotEnd = -1;
     state.last = null;
     ctx.extensionSettings.st_tree_lore.loreSenseEnabled = false;
@@ -510,11 +538,13 @@ test('预算探测', 'P1 读到 90 秒：判据 88 秒、兜底 100 秒', async 
     eq(d.guard, 100000, '兜底放行');
 });
 
-test('预算探测', 'P2 读不到（它改了常量 / 改了路径 / 离线）：退回 88 秒嫌疑阈值，不再永不判超时', async () => {
+test('预算探测', 'P2 读不到（它改了常量 / 改了路径 / 离线）：时间兜底放宽到 3 分钟', async () => {
     const d = sf.__setLoreBudgetForTest(0);
-    // v2.3.5 这里曾是 Infinity（永不判超时），结果「它 90 秒静默放弃、我们报成功」——
-    // 用户看到浮板绿了，实际上这一轮根本没有典籍。假成功比偶尔多报一次失败糟得多。
-    eq(d.silent, 88000, '未知预算时的嫌疑阈值');
+    // v2.3.5 这里曾是 Infinity（永不判超时），结果「它 90 秒静默放弃、我们报成功」。
+    // v2.3.9 退回 88 秒，但那还是短：它要是把上限调大（120 秒），110 秒才跑完的会被误杀。
+    // 现在真正的判据换成了「它的结果面板有没有被写过」（见 P4/P7），
+    // 所以时间这个兜底可以放宽 —— 它得比任何一次正常检索都长才配叫兜底。
+    eq(d.silent, 180000, '未知预算时的时间兜底 = 3 分钟');
     eq(d.guard, 300000, '真卡死了还是得放行，不能把酒馆永远转下去');
     sf.__setLoreBudgetForTest(0);
 });
@@ -527,12 +557,25 @@ test('预算探测', 'P3 未知预算下长检索照样算成功（不误杀）'
     sf.__setLoreBudgetForTest(0);
 });
 
-test('预算探测', 'P4 撞了 90 秒 + 槽位空 → 必须判失败（以前这里是假成功）', async () => {
+test('预算探测', 'P4 撞了 90 秒 + 槽位空 + 结果面板没动 → 必须判失败（哪怕读不到预算）', async () => {
     sf.__setLoreBudgetForTest(0);          // 模拟「读不到预算」
     ctx.extensionPrompts = {};
-    const msg = sf.__silentTimeoutForTest(90000);
-    ok(msg, '90 秒 + 槽位空，未知预算时也必须认出来');
+    preview.html = '上次的结果';
+    // 面板没动 = 它压根没走到收尾（abort 分支在写 snapshot 之前就 return 了）
+    const msg = sf.__silentTimeoutForTest(90000, '上次的结果');
+    ok(msg, '90 秒 + 槽位空 + 面板没动，必须认出来 —— 这跟读没读到预算无关');
     ok(/没有典籍/.test(msg), `原因要写清楚，实际：${msg}`);
+    sf.__setLoreBudgetForTest(0);
+    delete ctx.extensionPrompts;
+});
+
+test('预算探测', 'P7 面板被写过（「跳过注入」也算写过）→ 是真没命中，不许判超时', async () => {
+    sf.__setLoreBudgetForTest(0);          // 故意用「读不到预算」，证明这条不靠时间
+    ctx.extensionPrompts = {};
+    preview.html = '<span class="lorecodex-pill skip">跳过注入</span>';
+    eq(sf.__silentTimeoutForTest(90000, '上次的结果'), '',
+        '面板变了 = 它写回了本次结果（哪怕是「跳过注入」）→ 真没命中');
+    eq(sf.__silentTimeoutForTest(600000, '上次的结果'), '', '跑再久也一样');
     sf.__setLoreBudgetForTest(0);
     delete ctx.extensionPrompts;
 });
@@ -551,8 +594,11 @@ test('预算探测', 'P6 短跑 + 槽位空 → 不当超时（没命中而已�
     sf.__setLoreBudgetForTest(0);
     ctx.extensionPrompts = {};
     eq(sf.__silentTimeoutForTest(30000), '', '30 秒没命中不是超时');
-    eq(sf.__silentTimeoutForTest(87000), '', '差一秒到阈值也不算');
-    ok(sf.__silentTimeoutForTest(88000), '到阈值就算');
+    eq(sf.__silentTimeoutForTest(87000), '', '时间兜底放宽到 3 分钟了，87 秒更不算');
+    ok(sf.__silentTimeoutForTest(180000), '到时间兜底才算');
+    // 几秒就返回的：多半是「没输入 / 被停用」，它压根没跑起来
+    preview.html = '上次的结果';
+    eq(sf.__silentTimeoutForTest(1200, '上次的结果'), '', '1.2 秒的空槽位不是超时');
     sf.__setLoreBudgetForTest(0);
     delete ctx.extensionPrompts;
 });
@@ -696,6 +742,70 @@ test('异常场景', 'E9 跑满 90 秒但槽位真有东西 → 成功，不许�
         const first = evs.find((e) => e.kind === 'lore-first');
         eq(first.ok, true, '壳里也该算成功');
         ok(r.totalMs < 3000, '不该再等第二趟');
+    } finally {
+        globalThis.performance = real;
+    }
+});
+
+test('异常场景', 'E10 进度条被摘掉就该去看结果，不陪着永远不落地的 promise 干等', async () => {
+    await reset(); primePrevTurn();
+    const real = globalThis.performance;
+    let clock = 0;
+    globalThis.performance = { now: () => clock };
+    // LoreSense 那一趟挂着 → 拦截器的 promise 永远不落地。
+    // 但翻书那趟结束了，进度条会被 finally 摘掉 —— 那就是「该看结果了」的信号。
+    lc.hang = true;
+    lc.progressBar = true;
+    // 先把假钟推到 90 秒，再让进度条在「已经被看见过一次」之后被摘掉
+    // （轮询 500ms 一次，真实里它活满 90 秒，不用操心这个）
+    setTimeout(() => { clock += 90000; }, 100);
+    setTimeout(() => { lc.progressBar = false; }, 700);
+    try {
+        const evs = [];
+        const off = sf.onEvent((e) => evs.push(e));
+        const r = await sendTurn({ text: 'LoreSense 挂着的那一轮' });
+        off();
+
+        eq(lc.calls, 1, '只跑了这一趟');
+        eq(lc.injected, '', '槽位是空的');
+        const first = evs.find((e) => e.kind === 'lore-first');
+        ok(!!first, '得有个结论');
+        eq(first.ok, false, '槽位空 + 面板没动 = 被掐掉了');
+        ok(/90 秒|掐掉/.test(String(first.err || '')), `原因要写清楚：${first.err}`);
+        // 关键：不能等到 3 分钟的时间兜底
+        ok(r.totalMs < 3000, `进度条一没就该收手，实际等了 ${r.totalMs}ms`);
+    } finally {
+        globalThis.performance = real;
+    }
+});
+
+test('异常场景', 'E11 进度条还在（翻书那趟真的还在跑）→ 不许提前认输', async () => {
+    await reset(); primePrevTurn();
+    lc.hang = true;
+    lc.progressBar = true;      // 一直在，没人摘
+    const p = sendTurn({ text: '真的还在跑' });
+    await sleep(1200);          // 轮询 500ms 一次，给它几拍
+    eq(lc.progressBar, true, '进度条还在');
+    const settledEarly = await Promise.race([p.then(() => true), sleep(50).then(() => false)]);
+    eq(settledEarly, false, '进度条还在的时候不该有结论');
+    sf.skipNow();               // 别真等 3 分钟
+    await Promise.race([p, sleep(3000)]);
+});
+
+test('异常场景', 'E12 面板被写过 → 慢检索也算成功，不许误杀', async () => {
+    await reset(); primePrevTurn();
+    const real = globalThis.performance;
+    let clock = 0;
+    globalThis.performance = { now: () => clock };
+    lc.noHit = true;                               // 真没命中：槽位空，但面板会写「跳过注入」
+    lc.onRetrieval = () => { clock += 200000; };   // 慢得离谱（远超 3 分钟兜底）
+    try {
+        const evs = [];
+        const off = sf.onEvent((e) => evs.push(e));
+        await sendTurn({ text: '慢但没命中' });
+        off();
+        const first = evs.find((e) => e.kind === 'lore-first');
+        eq(first.ok, true, '面板写了「跳过注入」= 真没命中，不是超时');
     } finally {
         globalThis.performance = real;
     }
