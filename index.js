@@ -206,6 +206,29 @@ function renderBookSelect() {
     $sel.html(empty ? '<option value="">（暂无书库，先导入一本）</option>' : bookOptionsHtml());
 }
 
+/**
+ * 结构预检 + 幕列表都挺贵（要把整本书的正文过一遍），而它们只跟「哪本书 + 哪个分卷 +
+ * 哪个章节范围」有关。章节范围那个输入框每敲一个数字、点一下分卷，都会重画整个详情区，
+ * 不缓存的话就是一遍遍地重新扫全书。按 pack 对象身份缓存，换书自然失效。
+ */
+let reportCache = { pack: null, report: null };
+function structureReport(pack) {
+    if (reportCache.pack === pack && reportCache.report) return reportCache.report;
+    const report = importer.inspectCorpusStructure(pack);
+    reportCache = { pack, report };
+    return report;
+}
+
+let scopedCache = { pack: null, scope: '', from: '', to: '', list: null };
+/** 当前分卷 + 章节范围内的幕（带正文）。同一组参数只拍一次。 */
+function scopedScenes(pack, scope, from, to) {
+    const c = scopedCache;
+    if (c.pack === pack && c.scope === scope && c.from === from && c.to === to && c.list) return c.list;
+    const list = filterByChapter(flattenScenes(pack, scope), from, to);
+    scopedCache = { pack, scope, from, to, list };
+    return list;
+}
+
 function renderPanelMeta() {
     const $meta = $('#sf_meta');
     const $btn = $('#sf_export');
@@ -214,10 +237,11 @@ function renderPanelMeta() {
         $btn.prop('disabled', true).text('导出到聊天记录');
         return;
     }
-    const all = flattenScenes(state.pack);
+    // 只要数字，别拼正文
+    const all = flattenScenes(state.pack, '', { withText: false });
     // 导出多少就算多少：分卷 + 章节范围都算进去，字数按幕累加，不是全书的 total_chars
-    const picked = filterByChapter(flattenScenes(state.pack, state.scope), state.exportFrom, state.exportTo);
-    const chars = picked.reduce((n, s) => n + (Number(s.chars) || String(s.text || '').length), 0);
+    const picked = filterByChapter(flattenScenes(state.pack, state.scope, { withText: false }), state.exportFrom, state.exportTo);
+    const chars = picked.reduce((n, s) => n + (Number(s.chars) || 0), 0);
     const tail = picked.length ? `0–${picked.length - 1} 楼` : '没有可导出的幕';
     const ro = isForeignId(state.corpusId) ? '只读 · ' : '';
     $meta.text(`${ro}共 ${all.length} 幕 · 导出 ${picked.length} 幕（${tail}）· ${fmtChars(chars)}`);
@@ -261,14 +285,16 @@ function injectDrawer() {
                     <input type="checkbox" id="sf_par" class="sf-switch" />
                 </label>
                 <div id="sf_par_stat" class="sf-swhint"></div>
-                <label class="sf-swrow" title="两个插件都跑完、且有失败时，倒计时到点自动重试失败的那一项（成功的结果保持不动）。重试会再花一次 API 费用，默认关。">
-                    <span class="sf-swlabel">失败后自动重试</span>
-                    <input type="checkbox" id="sf_auto_retry" class="sf-switch" />
-                </label>
-                <div id="sf_delay_row" class="sf-swrow sf-swrow-sub">
-                    <span class="sf-swlabel">倒计时</span>
-                    <input id="sf_auto_delay" class="text_pole sf-swdelay" type="number" min="1" max="30" step="1" />
-                    <span class="sf-swunit">秒</span>
+                <div class="sf-subgroup">
+                    <label class="sf-swrow" title="两个插件都跑完、且有失败时，倒计时到点自动重试失败的那一项（成功的结果保持不动）。重试会再花一次 API 费用，默认关。">
+                        <span class="sf-swlabel">失败后自动重试</span>
+                        <input type="checkbox" id="sf_auto_retry" class="sf-switch" />
+                    </label>
+                    <div id="sf_delay_row" class="sf-swrow sf-swrow-sub">
+                        <span class="sf-swlabel">倒计时</span>
+                        <input id="sf_auto_delay" class="text_pole sf-swdelay" type="number" min="1" max="30" step="1" />
+                        <span class="sf-swunit">秒</span>
+                    </div>
                 </div>
             </div>
             <div class="sf-themerow">
@@ -299,12 +325,19 @@ function injectDrawer() {
         persistSettings();
         renderTitleModes();
     });
-    $('#sf_from, #sf_to').on('change input', function () {
+    const applyPanelRange = () => {
         state.exportFrom = String($('#sf_from').val() || '');
         state.exportTo = String($('#sf_to').val() || '');
         persistSettings();
         renderRangeInputs();
         renderPanelMeta();
+    };
+    // 输入时防抖：连敲三位数就是三次重算，没必要
+    let panelRangeTimer = 0;
+    $('#sf_from, #sf_to').on('change', applyPanelRange);
+    $('#sf_from, #sf_to').on('input', function () {
+        clearTimeout(panelRangeTimer);
+        panelRangeTimer = setTimeout(applyPanelRange, 250);
     });
     $('#sf_range_all').on('click', function () {
         state.exportFrom = '';
@@ -954,8 +987,8 @@ function renderExportHint() {
         $('#sf_modal_export').prop('disabled', true);
         return;
     }
-    const picked = filterByChapter(flattenScenes(state.pack, state.scope), state.exportFrom, state.exportTo);
-    const chars = picked.reduce((n, s) => n + (Number(s.chars) || String(s.text || '').length), 0);
+    const picked = filterByChapter(flattenScenes(state.pack, state.scope, { withText: false }), state.exportFrom, state.exportTo);
+    const chars = picked.reduce((n, s) => n + (Number(s.chars) || 0), 0);
     $('#sf_foot_hint').text(picked.length ? `将写入 ${picked.length} 层 · ${fmtChars(chars)}` : '该范围内没有幕');
     $('#sf_modal_export').prop('disabled', !picked.length);
 }
@@ -964,11 +997,11 @@ function renderExportHint() {
  * 全书楼层表：幕 → 它在「整本导出」里占第几层。
  * 分卷 / 章节范围只决定「显示哪些」，不改变楼层号——楼层号永远按整本书数。
  */
-function buildFloorMap(pack) {
+function buildFloorMap(scenes) {
     const map = new Map();
     let floor = 0;
-    for (const s of flattenScenes(pack)) {
-        if (!s.text) continue; // 没正文的幕不会被导出，不占楼层
+    for (const s of scenes) {
+        if (!s.hasText) continue; // 没正文的幕不会被导出，不占楼层
         if (s.nodeId != null && !map.has(s.nodeId)) map.set(s.nodeId, floor);
         floor += 1;
     }
@@ -992,11 +1025,12 @@ function renderDetail() {
         renderReader();
         return;
     }
-    const report = importer.inspectCorpusStructure(state.pack);
-    const all = flattenScenes(state.pack);
-    // 楼层表按整本书算，跟当前分卷/章节范围无关
-    state.floorMap = buildFloorMap(state.pack);
-    const list = filterByChapter(flattenScenes(state.pack, state.scope), state.exportFrom, state.exportTo);
+    const report = structureReport(state.pack);
+    const all = flattenScenes(state.pack, '', { withText: false });
+    // 楼层表按整本书算，跟当前分卷/章节范围无关；直接用上面那份，不再拍一遍
+    state.floorMap = buildFloorMap(all);
+    // 这份要正文：右栏正文面板和「建分支」按钮都靠它，所以只留这一份（带缓存）
+    const list = scopedScenes(state.pack, state.scope, state.exportFrom, state.exportTo);
     state.exportSet = list;
     if (state.sceneIndex >= list.length) resetSelection();
     const cfgName = state.pack.config?.name || state.pack.id;
@@ -1734,6 +1768,30 @@ async function verifyExportChat() {
     }
 }
 
+/**
+ * 忙的那一层遮罩：把整页盖住，直到事情办完。
+ *
+ * 建分支要切角色卡、换聊天文件、再调 /branch-create —— 中间有几百毫秒到几秒是
+ * 「半个状态」：角色卡已经换了但聊天还没打开。这时候用户去点别的书库、点删除、
+ * 再点一次建分支，都会踩到半截的上下文。所以直接盖住，只留一句正在干什么。
+ */
+function showBusy(text) {
+    hideBusy();
+    $('body').addClass('sf-busy-open').append(
+        `<div id="sf_busy" class="sf-busy" role="alertdialog" aria-busy="true" aria-live="polite">
+            <div class="sf-busy-box">
+                <span class="sf-spinner" aria-hidden="true"></span>
+                <span class="sf-busy-text">${esc(text)}</span>
+            </div>
+        </div>`,
+    );
+}
+
+function hideBusy() {
+    $('#sf_busy').remove();
+    $('body').removeClass('sf-busy-open');
+}
+
 /** 在「当初导出的那个聊天文件」的第 floor 楼新建分支，并跳过去。 */
 async function createBranchAt(floor) {
     const rec = state.exportChat;
@@ -1754,6 +1812,7 @@ async function createBranchAt(floor) {
 
     const $btn = $('#sf_reader_branch, .sf-scene-branch');
     $btn.prop('disabled', true);
+    showBusy(`正在第 ${floor} 楼新建分支…`);
     try {
         if (idx < 0) throw new Error('找不到这张角色卡，可能已经被删了');
         // ctx 是快照，切角色卡之后要重新取一次才看得到新的 characterId / chat
@@ -1775,6 +1834,7 @@ async function createBranchAt(floor) {
     } catch (err) {
         toast('error', String(err?.message || err));
     } finally {
+        hideBusy();
         $btn.prop('disabled', false);
     }
 }

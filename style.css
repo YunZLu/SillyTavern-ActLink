@@ -278,16 +278,42 @@ body[data-sf-theme="sakura"] {
     outline-offset: 2px;
 }
 
+/* 自动重试是「并发」下面的二级开关：缩进 + 左边一根引导线 + 小一号的字和开关，
+ * 一眼能看出它属于上面那个开关，而不是又一个平级的大选项。 */
+.sf-subgroup {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    margin: 3px 0 2px 0.1em;
+    padding-left: 0.75em;
+    border-left: 1px solid var(--sf-line);
+}
+
+.sf-subgroup .sf-swrow {
+    min-height: 1.7em;
+}
+
+.sf-subgroup .sf-swlabel {
+    font-weight: 400;
+    font-size: 0.86em;
+    opacity: 0.85;
+}
+
+.sf-subgroup .sf-switch {
+    transform: scale(0.84);
+    transform-origin: right center;
+}
+
 /* 自动重试的倒计时：从属行，开关关着就压暗且点不动 */
 .sf-swrow-sub {
     cursor: default;
-    padding-left: 0.2em;
     transition: opacity 0.16s;
 }
 
 .sf-swrow-sub .sf-swlabel {
     font-weight: 400;
-    opacity: 0.78;
+    font-size: 0.8em;
+    opacity: 0.7;
 }
 
 .sf-swrow-sub.is-off {
@@ -516,15 +542,80 @@ body.sf-modal-open {
     outline-offset: 2px;
 }
 
+/* ── 忙的那一层 ─────────────────────────────────────────────────────────────
+ * 建分支要切角色卡 + 换聊天文件，中间是「半个状态」，这时任何点击都会踩错上下文。
+ * 盖住整页、吃掉所有指针事件，只留一句正在干什么。
+ */
+.sf-busy {
+    position: fixed;
+    inset: 0;
+    z-index: 40000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    background: rgba(0, 0, 0, 0.55);
+    backdrop-filter: blur(3px);
+    -webkit-backdrop-filter: blur(3px);
+    cursor: progress;
+    box-sizing: border-box;
+}
+
+.sf-busy-box {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    max-width: min(86vw, 22em);
+    padding: 14px 20px;
+    border: 1px solid var(--sf-line);
+    border-radius: var(--sf-radius);
+    background: var(--sf-bg);
+    color: var(--sf-fg);
+    box-shadow: var(--sf-shadow);
+    font-size: 0.95em;
+    line-height: 1.5;
+}
+
+.sf-spinner {
+    flex: none;
+    width: 1.1em;
+    height: 1.1em;
+    border: 2px solid var(--sf-line);
+    border-top-color: var(--sf-accent);
+    border-radius: 50%;
+    animation: sf-spin 0.7s linear infinite;
+}
+
+@keyframes sf-spin {
+    to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .sf-spinner {
+        animation-duration: 2.4s;
+    }
+}
+
+body.sf-busy-open {
+    overflow: hidden;
+}
+
 .sf-modal-head > b {
     font-size: 1em;
     letter-spacing: 0.01em;
 }
 
+/* 标题右边那排按钮：等宽。
+ * 原来是 flex + 各自按文字宽度撑开，「刷新」比「删除当前书库」短一半，一排长短不齐很难看。
+ * 改成等分列，总宽封顶，靠右对齐（右边留给关闭 ×）。 */
 .sf-modal-actions {
-    display: flex;
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(6.2em, 1fr);
     gap: 6px;
-    flex-wrap: wrap;
+    width: 100%;
+    max-width: 22em;
+    margin-left: auto;
 }
 
 .sf-modal-body {
@@ -1565,8 +1656,10 @@ body.sf-modal-open {
 
     .sf-modal-actions {
         width: 100%;
+        max-width: none;
+        margin-left: 0;
         display: grid;
-        grid-template-columns: 1.35fr 0.72fr 1.15fr;
+        grid-template-columns: 1fr 1fr 1fr;
         gap: 6px;
     }
 

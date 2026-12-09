@@ -230,6 +230,7 @@ node test/dock-harness.mjs B      # 只跑壳内重试（B1–B12）
 
 node test/db-retry-harness.mjs    # 9 条：数据库重试派发什么、什么情况下拒绝
 node test/parallel-harness.mjs    # 20 条：并发本身，不许回归
+node test/scenes-harness.mjs      # 7 条：不拼正文的快路径不能把幕数/字数算飘
 node test/meta-harness.mjs        # 7 条：manifest 和 index.js 的版本号/品牌名/设置 key 对不对得上
 ```
 
