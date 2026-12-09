@@ -147,9 +147,19 @@ emitter.on('user_message_rendered', async (id) => {
 const msg = (mes, isUser) => ({ name: isUser ? 'User' : 'AI', is_user: isUser, is_system: false, mes, send_date: 'x', extra: {} });
 const primePrevTurn = () => { chat.push(msg('第一句', true), msg('回复一', false)); };
 
-// 直接吃仓库里的源码：.js 在 Node 里默认按 CJS 解析，所以转成 data: URL 再 import
-const SRC = await readFile(new URL('../lib/parallel.js', import.meta.url), 'utf8');
-const sf = await import('data:text/javascript;base64,' + Buffer.from(SRC, 'utf8').toString('base64'));
+// 直接吃仓库里的源码：.js 在 Node 里默认按 CJS 解析，所以转成 data: URL 再 import。
+// data: URL 解析不了相对路径，`from './x.js'` 递归换成它自己的 data URL，其余字节不动。
+async function dataUrl(url) {
+    let src = await readFile(url, 'utf8');
+    const specs = [...new Set([...src.matchAll(/from\s+'(\.[^']+)'/g)].map((m) => m[1]))];
+    for (const spec of specs) {
+        const dep = await dataUrl(new URL(spec, url));
+        src = src.split(`'${spec}'`).join(`'${dep}'`);
+    }
+    return 'data:text/javascript;base64,' + Buffer.from(src, 'utf8').toString('base64');
+}
+
+const sf = await import(await dataUrl(new URL('../lib/parallel.js', import.meta.url)));
 const { setEnabled, state, available } = sf;
 
 // ---------- 断言 + 用例框架 ----------

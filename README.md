@@ -118,9 +118,16 @@ lorecodex 失败     LoreCodex 检索失败: …   8s   重试
 
 勾上之后，两项都跑完且有失败就开始倒计时，到点自动重试失败的那一项。默认不勾（重试要再花一次 API 费用）。
 
-**数据库那一行的「重试」是灰的**：它没有对外暴露重试入口，从外面只能重新触发整个事件链，
-会连带别家插件一起再跑一遍。LoreCodex 的重试是真的重试（在拦截器壳里做，赶在提示词被读走之前）。
-详见 [docs/dock.md](docs/dock.md)。
+**两项的重试都是真的重试**：
+
+- LoreCodex —— 在拦截器壳里再调一次，赶在提示词被读走之前把结果写回槽位；
+- 数据库 —— 它没有可调用的入口，所以照酒馆自己的做法，把它监听的两个事件重新派发一次
+  （`message_sent` 刷新它 12 秒的「刚发过」时间窗，`GENERATION_AFTER_COMMANDS` 让它重跑剧情推进）。
+  这一步同样停在壳里，它改写完「最后一楼」的用户消息，酒馆才往下组提示词。
+
+派发会连带触发别家监听 `GENERATION_AFTER_COMMANDS` 的插件（鱼忆等），这是它的机制决定的；
+唯一的硬约束是**不会触发 LoreCodex** —— 它只监听 `CHAT_CHANGED`，而且我们自己的抢跑会被
+`lib/synthetic.js` 的标记挡掉。详见 [docs/dock.md](docs/dock.md)。
 
 ## 从幕回到聊天楼层（新建分支）
 
@@ -237,8 +244,10 @@ lib/parallel.js   数据库召回 ∥ LoreCodex 并发（套壳 + 临时拼消�
 lib/dock-state.js 浮板的状态机：亮灭时机、按钮语义、倒计时（纯逻辑，不碰 DOM）
 lib/dock.js       浮板的 DOM 与定位（吸在顶栏下面，现量高度）
 lib/dock-sources.js 看数据库的气泡、认任务名、把原气泡接管过来
+lib/db-retry.js   重跑数据库：重新派发它自己监听的 message_sent / GENERATION_AFTER_COMMANDS
+lib/synthetic.js  「这次事件是我们自己派发的」标记，自家的监听器靠它让路
 docs/parallel.md  并发机制详解：正常流程、异常分支、不变量
-docs/dock.md      浮板详解：为什么停在拦截器里重试、数据库为什么没有重试
+docs/dock.md      浮板详解：为什么停在拦截器里重试、数据库怎么重跑、哪些东西不碰
 style.css         面板样式
 ```
 
@@ -251,6 +260,26 @@ style.css         面板样式
 - 手机 / 竖屏下书库管理面板改为全屏铺满（`100dvh` + 安全区内边距），不再用桌面那种居中浮层
 
 ## 更新记录
+
+### v1.11.0
+- **数据库那一行的重试真的能用了**。它没有可调用的入口，所以照酒馆自己的做法重新派发它监听的
+  两个事件：`message_sent` 刷新它 12 秒的「用户刚发过」时间窗（不刷新的话用户读完失败原因再点
+  按钮，门控会判 `stale_user_message`，什么都不会发生），`GENERATION_AFTER_COMMANDS` 让它重跑。
+  位置仍在壳里，它改写「最后一楼」的用户消息之后酒馆才往下组提示词
+- **不触发 LoreCodex**：它只监听 `CHAT_CHANGED`，这两个事件一个都不听；我们自己那条抢跑
+  （`message_sent` → 提前调拦截器）被 `lib/synthetic.js` 的标记挡掉，补发的事件不会让 lore 重跑
+- **重跑期间浮板不放行酒馆**：`dock-state` 加了 `retryInFlight`，壳拿到 `retry` 但 lore 没事时
+  不 break 而是再问一次。挡不住就会「数据库还在重规划，正文已经按旧文本开始生成」
+- **判成败看它自己的气泡**：新气泡出现 = 它接了这一单，气泡的 tone = 结论；旧气泡在重试前
+  记成「上一轮的」，不会被误读。它自己中止（`AbortError`）和「压根没响应」分别给人话
+- **向量召回那一支不接**：它的重跑挂在 `USER_MESSAGE_RENDERED` 上，浮板这个位置派发不了，
+  硬派会把别家的渲染逻辑也带起来 —— 直接拒绝并说明
+- **手机分辨率**：浮板改成两行式（第一行「名字 + 状态 + 秒数 + 重试」，失败原因折到第二行、
+  最多两行），修了 `box-sizing` 导致的横向溢出；390px / 320px 都不溢出、原因完整可读
+- **修：别家插件的 quiet 生成结束会把主线浮板关掉**。现在按 `generation_started` 的 type 计数，
+  quiet 的 `generation_ended` 直接忽略
+- **测试台**：`test/dock-harness.mjs` 26 条（新增 A15–A17、B8–B9），新增
+  `test/db-retry-harness.mjs` 9 条，`test/parallel-harness.mjs` 20 条无回归
 
 ### v1.10.0
 - **新增执行浮板**：发一条消息，顶栏下面出现一条状态条，把「数据库」和「lorecodex」这一轮的

@@ -21,10 +21,22 @@ console.error = (...a) => { muted.push(a.map(String).join(' ').slice(0, 200)); }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const load = async (rel) => {
-    const src = await readFile(new URL(rel, import.meta.url), 'utf8');
-    return import('data:text/javascript;base64,' + Buffer.from(src, 'utf8').toString('base64'));
-};
+/**
+ * 按 data: URL 加载，保证测的就是仓库里那个文件本身。
+ * data: URL 里解析不了相对路径，所以把 `from './x.js'` 递归换成它自己的 data URL
+ * ——只动这一处，其余字节一个不改。
+ */
+async function dataUrl(url) {
+    let src = await readFile(url, 'utf8');
+    const specs = [...new Set([...src.matchAll(/from\s+'(\.[^']+)'/g)].map((m) => m[1]))];
+    for (const spec of specs) {
+        const dep = await dataUrl(new URL(spec, url));
+        src = src.split(`'${spec}'`).join(`'${dep}'`);
+    }
+    return 'data:text/javascript;base64,' + Buffer.from(src, 'utf8').toString('base64');
+}
+
+const load = async (rel) => import(await dataUrl(new URL(rel, import.meta.url)));
 
 const results = [];
 class Fail extends Error {}
@@ -266,10 +278,88 @@ test('A 状态机', 'A14 秒数在跑：执行中按真实时间累加', async (
     eq(d.snapshot().items.lore.elapsed, 1234, '完成后冻结在总耗时');
 });
 
+test('A 状态机', 'A15 只重试数据库：壳要等它重跑完才放行', async () => {
+    const clock = makeClock();
+    const d = createDock({ now: clock.now });
+    d.begin('normal', { retryable: { db: true, lore: true } });
+    d.run('db', '剧情规划');
+    d.run('lore', '翻书中');
+    clock.advance(400);
+    d.done('db', { ok: false, err: '规划失败' });
+    d.done('lore', { ok: true });
+    d.settle();
+    eq(d.state.phase, 'deciding', '阶段');
+
+    const p1 = d.decide();
+    const ids = d.retry('db');
+    eq(ids.join(','), 'db', '重试的项');
+    eq(await p1, 'retry', '壳先拿到 retry');
+
+    // 壳会立刻再问一次。数据库还在重跑，这一次必须挡住 ——
+    // 挡不住正文就会按旧的用户消息生成，重试等于白跑。
+    const p2 = d.decide();
+    let settled = false;
+    p2.then(() => { settled = true; });
+    await sleep(10);
+    eq(settled, false, '重跑没结束前不该放行');
+    eq(d.snapshot().retrying, true, 'retrying 标记');
+    eq(d.state.items.db.status, 'running', '数据库在重跑');
+
+    clock.advance(900);
+    d.done('db', { ok: true });
+    eq(await p2, 'continue', '重跑成功后放行');
+    eq(d.state.items.db.ms, 900, '重跑耗时按这一趟算');
+});
+
+test('A 状态机', 'A16 重试又失败：不偷偷放行，回去等用户再点', async () => {
+    const clock = makeClock();
+    const d = createDock({ now: clock.now });
+    d.begin('normal', { retryable: { db: true, lore: true } });
+    d.run('db');
+    d.run('lore');
+    d.done('db', { ok: false, err: '第一次失败' });
+    d.done('lore', { ok: true });
+    d.settle();
+
+    const p1 = d.decide();
+    d.retry('db');
+    await p1;
+    const p2 = d.decide();          // 等重跑
+    d.done('db', { ok: false, err: '第二次还是失败' });
+
+    let verdict = '';
+    p2.then((v) => { verdict = v; });
+    await sleep(10);
+    eq(verdict, '', '又失败了，应该继续等用户，而不是放行');
+    eq(d.state.phase, 'deciding', '回到等用户');
+    eq(d.state.items.db.attempts, 1, '重试次数');
+
+    d.skip();
+    eq(await p2, 'skip', '用户点跳过后才放行');
+});
+
+test('A 状态机', 'A17 重跑途中点停止：立刻收，壳拿到 stop', async () => {
+    const clock = makeClock();
+    const d = createDock({ now: clock.now });
+    d.begin('normal', { retryable: { db: true, lore: true } });
+    d.run('db');
+    d.run('lore');
+    d.done('db', { ok: false, err: 'boom' });
+    d.done('lore', { ok: true });
+    d.settle();
+
+    const p1 = d.decide();
+    d.retry('db');
+    await p1;
+    const p2 = d.decide();
+    d.stop();
+    eq(await p2, 'stop', '停止要能打断「等重跑」');
+    eq(d.tick(), 'close', '立刻收');
+});
+
 // =====================================================================
 // B. 壳里的重试：停下来等 → 重试 → 结果赶在提示词被读走之前写回
 // =====================================================================
-
 const KEY = 'loreCodexGenerateInterceptor';
 const chat = [];
 let textarea = '';
@@ -450,6 +540,59 @@ test('B 壳内重试', 'B7 只观察模式：并发开关关着也能套壳、�
     ok(events.some((e) => e.kind === 'lore-enter'), '应该报到进入');
     ok(events.some((e) => e.kind === 'lore-exit' && e.ok === true), '应该报到结束');
     setObserve(false);
+});
+
+test('B 壳内重试', 'B8 lore 没事、只重试数据库：壳挡着重跑，不提前放行', async () => {
+    resetLore();
+    setEnabled(true);
+    let asked = 0;
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    setDecider(async () => {
+        asked += 1;
+        if (asked === 1) return 'retry';   // 用户点了数据库那一行的「重试」
+        await gate;                        // 浮板正在挡：数据库还没跑完
+        return 'continue';
+    });
+
+    const turn = sendTurn({ text: '第二句' });
+    let done = false;
+    turn.then(() => { done = true; });
+    await sleep(40);
+    eq(done, false, '数据库还在重跑，壳不能放行');
+    eq(lc.calls, 1, '不能顺手把 LoreCodex 也重跑一遍');
+    eq(asked, 2, '应该再问一次，而不是直接放行');
+
+    release();
+    const r = await turn;
+    eq(r.promptValue, 'LORE(第1次)', 'lore 的结果保持第一趟');
+    eq(asked, 2, '问完这一次就够');
+});
+
+test('B 壳内重试', 'B9 壳收到 wait（只重试数据库）→ 不重跑 lore，也不放行', async () => {
+    resetLore();
+    setEnabled(true);
+    let asked = 0;
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    setDecider(async () => {
+        asked += 1;
+        if (asked === 1) return 'wait';
+        await gate;
+        return 'continue';
+    });
+
+    const turn = sendTurn({ text: '第二句' });
+    let done = false;
+    turn.then(() => { done = true; });
+    await sleep(40);
+    eq(done, false, 'wait 期间壳不能走');
+    eq(lc.calls, 1, 'wait 不该让 lore 重跑');
+
+    release();
+    const r = await turn;
+    eq(r.promptValue, 'LORE(第1次)', 'lore 结果保持第一趟');
+    eq(asked, 2, '只多问一次');
 });
 
 // =====================================================================

@@ -1897,6 +1897,7 @@ body.sf-modal-open {
     display: flex;
     flex-direction: column;
     gap: 2px;
+    box-sizing: border-box;
     min-width: 20em;
     max-width: min(96vw, 34em);
     padding: 6px 10px;
@@ -2075,13 +2076,49 @@ body.sf-modal-open {
         min-width: 0;
         width: 96vw;
         font-size: 0.8em;
+        padding: 5px 8px;
     }
 
+    /* 手机上一行塞不下「名字 + 状态 + 原因 + 秒数 + 重试」。
+       秒数留着（它一直在变，是最有用的那一眼），原因折到第二行、最多两行
+       —— 失败原因恰恰是这时候最该看见的东西，不能像以前那样整条藏掉。 */
+    .sf-dock-row {
+        grid-template-columns: auto auto 1fr auto;
+        grid-template-areas:
+            "name state time retry"
+            "note note note note";
+        column-gap: 8px;
+        row-gap: 0;
+    }
+
+    .sf-dock-name { grid-area: name; }
+    .sf-dock-state { grid-area: state; }
+    .sf-dock-time { grid-area: time; }
+    .sf-dock-retry { grid-area: retry; }
+
     .sf-dock-note {
+        grid-area: note;
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+        white-space: normal;
+        overflow: hidden;
+        line-height: 1.3;
+    }
+
+    .sf-dock-note:empty {
         display: none;
     }
 
-    .sf-dock-row {
-        grid-template-columns: auto auto 1fr auto;
+    .sf-dock-head {
+        padding-bottom: 1px;
+    }
+
+    .sf-dock-actions {
+        flex-wrap: wrap;
+    }
+
+    .sf-dock-count {
+        flex-basis: 100%;
     }
 }

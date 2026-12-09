@@ -15,6 +15,8 @@ import * as rulesLib from './lib/rules.js';
 import * as parallel from './lib/parallel.js';
 import * as dock from './lib/dock.js';
 import { createSources } from './lib/dock-sources.js';
+import { createDbRetry } from './lib/db-retry.js';
+import { isSynthetic } from './lib/synthetic.js';
 import { flattenScenes, filterByChapter, listVolumes } from './lib/scenes.js';
 
 const ctxOf = () => window.SillyTavern.getContext();
@@ -379,15 +381,17 @@ function renderParStat() {
 // 一条重要约束（决定了整个时序）：重试只有在「本轮提示词还没被读走」时才有用。
 // 提示词在 script.js:5184 的 getCombinedPrompt 里被读走，而拦截器链是 4505 的
 // await —— 所以壳**不返回**，5184 就还没开始。浮板的重试就停在这个缝里做。
+//
+// 数据库那一项的重试走的是另一条路（lib/db-retry.js）：它没有可调用的入口，
+// 只能把它监听的两个事件重新派发一次。两条重试都必须在这个缝里完成 ——
+// 数据库重跑会改写「最后一楼」的用户消息，放行早了正文就按旧文本生成了，
+// 所以 dock-state 在重跑期间把壳挡住（retryInFlight）。
 
 let dockSources = null;
+let dockRetry = null;
 let dockReady = false;
-
-/** 数据库重试入口。它现在没暴露，哪天 shujuku 挂出这个全局就自动生效 */
-function dbRetryEntry() {
-    const fn = window.ACU_retryLastPlot_ACU;
-    return typeof fn === 'function' ? fn : null;
-}
+/** 正在进行中的 quiet 生成（别的插件做摘要）。它结束时的 generation_ended 不是主线这一轮 */
+let quietDepth = 0;
 
 function joinNote(a, b) {
     return [a, b].filter(Boolean).join(' · ');
@@ -427,23 +431,32 @@ function onLoreLifecycle(ev) {
 }
 
 /**
- * 壳在拦截器里问「要不要停」。返回 'retry' / 'stop' / 'continue'。
+ * 壳在拦截器里问「要不要停」。返回 'retry' / 'wait' / 'stop' / 'continue'。
  * 没有需要决定的事会立刻拿到 'continue'，不会拖慢任何一轮。
+ *
+ * 'retry' 只代表「lore 要再跑一遍」。用户点的是数据库那一行的时候，lore 被标成
+ * 「已跳过」，这时回 'wait' —— 壳什么都不做，但也不许走（数据库还在重跑）。
  */
 async function decideForDock() {
     const verdict = await dock.decide();
-    if (verdict === 'retry') return 'retry';
     if (verdict === 'stop') return 'stop';
-    return 'continue';
+    if (verdict !== 'retry') return 'continue';
+    const lore = dock.snapshot()?.items?.lore;
+    // retry() 会把要重跑的项置成 running；lore 是 ok / skipped 就说明这轮没它的份
+    return lore && lore.status === 'running' ? 'retry' : 'wait';
 }
 
 function onDockStarted(type, _params, dryRun) {
+    // quiet 生成（别的插件做摘要）不是主线这一轮：记一笔就走，等它自己的
+    // generation_ended 到来时别去把主线浮板关掉
+    if (type === 'quiet') { quietDepth += 1; return; }
     if (dryRun || (type && type !== 'normal')) return;
+    quietDepth = 0;
     dockSources?.reset();
     const loreOk = parallel.available();
     const items = loreOk ? {} : { lore: 'hidden' };
     const opened = dock.begin('normal', {
-        retryable: { db: !!dbRetryEntry(), lore: loreOk },
+        retryable: { db: !!dockRetry, lore: loreOk },
         items,
     });
     if (opened) dockSources?.start();
@@ -454,8 +467,12 @@ function onDockStarted(type, _params, dryRun) {
  *   GENERATION_AFTER_COMMANDS → 剧情推进（llm / 交火）
  *   USER_MESSAGE_RENDERED     → 向量召回（向量表格）
  * 监听器排最后 = 跑在它之后（酒馆是逐个 await 监听器的）。
+ *
+ * 我们自己重试时派发的同名事件要放过：那时候的结论由 db-retry 自己读气泡，
+ * 这里再收一次会把「重试中」提前盖成「失败」。
  */
 function onDbGate(kind, type, dryRun) {
+    if (isSynthetic()) return;
     if (!dockSources || !dock.isOpen() || dryRun || type === 'quiet') return;
     const st = dock.snapshot()?.items?.db?.status;
     // 已经有结论就不再动（两个事件会先后到）
@@ -470,6 +487,8 @@ function onDbGate(kind, type, dryRun) {
 }
 
 function onDockEnded() {
+    // 别的插件的 quiet 生成结束了，主线这一轮还没完
+    if (quietDepth > 0) { quietDepth -= 1; return; }
     if (!dock.isOpen()) {
         dockSources?.stop();
         return;
@@ -484,22 +503,30 @@ function onDockEnded() {
     if (snap.items.lore.status === 'idle' || snap.items.lore.status === 'running') dock.hide('lore');
     dock.abandon();
     dockSources?.stop();
+    // 主线都结束了，还挂着的 quiet 计数一定是漏记的，别留到下一轮
+    quietDepth = 0;
 }
 
 function runDockRetry(id) {
     const ids = dock.retry(id);
     if (!ids.length) return;
-    // 数据库那一项（现在没有入口，按钮是灰的；有入口时在这里调）
-    if (ids.includes('db')) {
-        const fn = dbRetryEntry();
-        if (!fn) return;
-        try {
-            fn();
-        } catch (err) {
-            toast('error', `数据库重试失败：${err?.message || err}`);
-        }
+    // 数据库那一项：重新派发它自己监听的两个事件，让它把这一轮再跑一遍。
+    // 详见 lib/db-retry.js —— 不碰 LoreCodex，也不重新发消息。
+    if (ids.includes('db') && dockRetry) {
+        void retryDb();
     }
     // LoreCodex 的重试由壳自己在拦截器里做（decideForDock 拿到 'retry'），这里不用管
+}
+
+async function retryDb() {
+    try {
+        const r = await dockRetry.run();
+        dock.done('db', { ok: r.ok, err: r.err, note: r.ok ? '重试成功' : '' });
+        if (!r.ok) toast('error', `数据库重试没成功：${r.err}`);
+    } catch (err) {
+        console.warn('[SceneForge] 数据库重试抛错', err);
+        dock.done('db', { ok: false, err: String(err?.message || err) });
+    }
 }
 
 function runDockSkip() {
@@ -528,6 +555,8 @@ function setupDock() {
         onLoreTick: (text) => dock.run('lore', text),
     });
 
+    dockRetry = createDbRetry({ sources: dockSources });
+
     dock.init({
         auto: { on: state.autoRetry, delay: state.autoRetryDelay },
         onRetry: (id) => runDockRetry(id),
@@ -553,8 +582,12 @@ function setupDock() {
     last('GENERATION_AFTER_COMMANDS', (type, _p, dryRun) => onDbGate('plot', type, dryRun));
     last('USER_MESSAGE_RENDERED', () => onDbGate('vector'));
     es.on('generation_ended', onDockEnded);
-    es.on('generation_stopped', () => dock.stop());
+    es.on('generation_stopped', () => {
+        quietDepth = 0;
+        dock.stop();
+    });
     es.on('chat_id_changed', () => {
+        quietDepth = 0;
         dockSources?.stop();
         dock.stop();
     });
