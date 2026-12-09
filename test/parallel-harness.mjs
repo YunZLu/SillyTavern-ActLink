@@ -486,9 +486,11 @@ test('预算探测', 'P1 读到 90 秒：判据 88 秒、兜底 100 秒', async 
     eq(d.guard, 100000, '兜底放行');
 });
 
-test('预算探测', 'P2 读不到（它改了常量 / 改了路径 / 离线）：不判超时，只留 5 分钟兜底', async () => {
+test('预算探测', 'P2 读不到（它改了常量 / 改了路径 / 离线）：退回 88 秒嫌疑阈值，不再永不判超时', async () => {
     const d = sf.__setLoreBudgetForTest(0);
-    eq(d.silent, Infinity, '未知预算时永远不当成超时 —— 猜小了会把正常跑完的长检索误杀');
+    // v2.3.5 这里曾是 Infinity（永不判超时），结果「它 90 秒静默放弃、我们报成功」——
+    // 用户看到浮板绿了，实际上这一轮根本没有典籍。假成功比偶尔多报一次失败糟得多。
+    eq(d.silent, 88000, '未知预算时的嫌疑阈值');
     eq(d.guard, 300000, '真卡死了还是得放行，不能把酒馆永远转下去');
     sf.__setLoreBudgetForTest(0);
 });
@@ -499,6 +501,36 @@ test('预算探测', 'P3 未知预算下长检索照样算成功（不误杀）'
     await sendTurn({ text: '第二句', plotMs: 50 });
     eq(state.last?.ok, true, '这一轮应该算成功');
     sf.__setLoreBudgetForTest(0);
+});
+
+test('预算探测', 'P4 撞了 90 秒 + 槽位空 → 必须判失败（以前这里是假成功）', async () => {
+    sf.__setLoreBudgetForTest(0);          // 模拟「读不到预算」
+    ctx.extensionPrompts = {};
+    const msg = sf.__silentTimeoutForTest(90000);
+    ok(msg, '90 秒 + 槽位空，未知预算时也必须认出来');
+    ok(/没有典籍/.test(msg), `原因要写清楚，实际：${msg}`);
+    sf.__setLoreBudgetForTest(0);
+    delete ctx.extensionPrompts;
+});
+
+test('预算探测', 'P5 槽位里有东西 → 跑多久都算成功（不误判）', async () => {
+    sf.__setLoreBudgetForTest(90000);
+    ctx.extensionPrompts = { lorecodex_context: { value: '【典籍】某段正文' } };
+    eq(sf.__silentTimeoutForTest(200000), '', '注入了东西就不是超时');
+    ctx.extensionPrompts = { lorecodex_context: { value: '   ' } };
+    ok(sf.__silentTimeoutForTest(200000), '全是空白等于没注入');
+    delete ctx.extensionPrompts;
+    sf.__setLoreBudgetForTest(0);
+});
+
+test('预算探测', 'P6 短跑 + 槽位空 → 不当超时（没命中而已）', async () => {
+    sf.__setLoreBudgetForTest(0);
+    ctx.extensionPrompts = {};
+    eq(sf.__silentTimeoutForTest(30000), '', '30 秒没命中不是超时');
+    eq(sf.__silentTimeoutForTest(87000), '', '差一秒到阈值也不算');
+    ok(sf.__silentTimeoutForTest(88000), '到阈值就算');
+    sf.__setLoreBudgetForTest(0);
+    delete ctx.extensionPrompts;
 });
 
 // =====================================================================
