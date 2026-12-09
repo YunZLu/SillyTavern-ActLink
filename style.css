@@ -618,6 +618,18 @@ body.sf-busy-open {
     margin-left: auto;
 }
 
+/* 三颗等宽按钮里最长的是「删除当前书库」，桌面上 6 个汉字一换行就比旁边高一头 */
+.sf-modal-actions > .sf-btn-sm,
+.sf-modal-actions > label.sf-btn-sm {
+    white-space: nowrap;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    box-sizing: border-box;
+    min-width: 0;
+}
+
 .sf-modal-body {
     flex: 1;
     display: flex;
@@ -1018,14 +1030,46 @@ body.sf-busy-open {
     padding-bottom: 10px;
 }
 
-.sf-scene-group {
-    padding: 12px 14px 5px;
-    font-size: 0.72em;
+/* 卷头：吸在滚动区顶部，滚到哪儿都知道自己在第几卷。
+ * 底色要实 —— --sf-surface-low 是半透明的，直接铺会让下面的幕行透上来。 */
+.sf-vol-head {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    padding: 9px 14px 6px;
+    font-size: 0.74em;
     font-weight: 700;
     letter-spacing: 0.05em;
-    opacity: 0.5;
-    background: var(--sf-surface-low);
+    color: var(--sf-accent);
+    background: var(--sf-bg);
+    background-image: linear-gradient(var(--sf-surface-low), var(--sf-surface-low));
     border-bottom: 1px solid var(--sf-line);
+}
+
+/* 章头：只在一章被切成多幕时出现，单幕章节的标题就在幕行里，不另起一行 */
+.sf-arc-head {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    padding: 7px 14px 3px 14px;
+    font-size: 0.78em;
+    line-height: 1.4;
+    border-bottom: 1px dashed var(--sf-line);
+}
+
+.sf-arc-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    opacity: 0.8;
+}
+
+.sf-arc-meta {
+    flex: none;
+    font-size: 0.92em;
+    opacity: 0.45;
 }
 
 .sf-scene {
@@ -1621,6 +1665,364 @@ body.sf-busy-open {
     flex: 1 1 auto;
 }
 
+/* ── 聊天记录绑定 ──────────────────────────────────────────────────────────
+ * 一本书可以绑多份聊天记录。楼层 ↔ 幕 只按序号对应，所以「这份聊天几层」
+ * 决定了幕列表上有几颗建分支按钮 —— 这块就是把那个数摆出来。
+ */
+
+/* 侧栏那一小块：书库下拉下面、章节范围上面 */
+.sf-bindcard {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin: 8px 0 10px;
+    padding: 8px 10px;
+    border: 1px solid var(--sf-line);
+    border-radius: 10px;
+    background: var(--sf-surface-low);
+    font-size: 0.86em;
+}
+
+.sf-bind-head {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+}
+
+.sf-bind-title {
+    flex: none;
+    font-size: 0.86em;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    opacity: 0.55;
+}
+
+.sf-bind-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.sf-bind-name.is-gone {
+    color: var(--sf-danger);
+}
+
+.sf-bind-cmp {
+    font-size: 0.92em;
+    opacity: 0.62;
+    line-height: 1.45;
+}
+
+.sf-bind-cmp.is-warn {
+    opacity: 1;
+    color: var(--sf-warn);
+}
+
+.sf-bind-acts {
+    display: flex;
+    gap: 6px;
+    margin-top: 2px;
+}
+
+.sf-bind-acts > .sf-btn-sm {
+    flex: 1 1 0;
+    min-width: 0;
+}
+
+/* 管理器里那行「聊天记录」：桌面端也要有，所以不复用只在手机上出现的 .sf-book-bar */
+.sf-bind-bar {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--sf-line);
+    background: var(--sf-surface-low);
+}
+
+.sf-bind-bar .sf-bar-label {
+    flex: none;
+    font-size: 0.78em;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    opacity: 0.55;
+}
+
+.sf-bind-bar select {
+    flex: 1;
+    min-width: 0;
+    width: auto;
+    max-width: none;
+}
+
+.sf-bind-bar .sf-btn-sm {
+    flex: none;
+    min-width: 5.6em; /* 「绑定当前」和「解绑」等宽，不然一排按钮参差不齐 */
+    text-align: center;
+}
+
+/* 起始幕：楼层 ↔ 幕的对应关系全靠它。默认第 1 幕，主流用法碰都不用碰。
+ * 用 .text_pole 一起选，是为了压过酒馆自己的 `.text_pole { width: 100% }`。 */
+.sf-off-wrap {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 0.78em;
+    opacity: 0.75;
+    white-space: nowrap;
+}
+
+.sf-off-wrap.is-off {
+    opacity: 0.35;
+}
+
+.sf-off-input.text_pole {
+    width: 4.2em;
+    min-width: 0;
+    padding: 3px 4px;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+}
+
+/* 幕列表上方那条：为什么后面几幕没有按钮 */
+.sf-bind-hint {
+    flex: none;
+    padding: 7px 14px;
+    font-size: 0.78em;
+    line-height: 1.5;
+    opacity: 0.62;
+    background: var(--sf-surface-low);
+    border-bottom: 1px solid var(--sf-line);
+}
+
+.sf-bind-hint.is-warn {
+    opacity: 1;
+    color: var(--sf-warn);
+    background: var(--sf-surface-low);
+    box-shadow: inset 3px 0 0 var(--sf-warn);
+}
+
+/* 幕行右边那两颗按钮：⤓ 导出到这一幕、⑂ 新建分支 */
+.sf-scene-acts {
+    flex: none;
+    display: inline-flex;
+    gap: 4px;
+}
+
+.sf-scene-exp,
+.sf-scene-branch {
+    flex: none;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid var(--sf-line);
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    opacity: 0.55;
+    font-size: 11px;
+    line-height: 1;
+    cursor: pointer;
+    transition: opacity 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.sf-scene-exp:hover,
+.sf-scene-branch:hover {
+    opacity: 1;
+    color: var(--sf-accent);
+    border-color: var(--sf-accent);
+}
+
+/* 超出楼层数的幕：不给按钮，整行压暗，一眼看出「这些没导出」 */
+.sf-scene.is-over {
+    opacity: 0.45;
+}
+
+/* ── 导出 / 建分支的小弹窗 ────────────────────────────────────────────────
+ * 比管理器轻一档：不铺满整屏，宽度收窄，只放几行对照 + 一段预览。
+ */
+.sf-dlg {
+    z-index: 31000;
+}
+
+body.sf-dlg-open {
+    overflow: hidden;
+}
+
+.sf-dlg-box {
+    width: min(520px, 92vw);
+    height: auto;
+    max-height: 86vh;
+    max-height: 86dvh;
+}
+
+.sf-dlg-body {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 0.86em;
+}
+
+.sf-kv {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    min-width: 0;
+    line-height: 1.5;
+}
+
+.sf-kv > span {
+    flex: none;
+    width: 5.2em;
+    font-size: 0.9em;
+    opacity: 0.55;
+}
+
+.sf-kv > b {
+    flex: 1;
+    min-width: 0;
+    font-weight: 500;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.sf-kv > b.sf-kv-wrap {
+    white-space: normal;
+    word-break: break-all;
+}
+
+.sf-dlg-sec {
+    margin-top: 8px;
+    font-size: 0.82em;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    opacity: 0.55;
+}
+
+.sf-radios {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.sf-radio {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 6px;
+    border-radius: 7px;
+    cursor: pointer;
+    line-height: 1.4;
+}
+
+.sf-radio:hover {
+    background: var(--sf-surface);
+}
+
+.sf-radio > input {
+    flex: none;
+    margin: 0;
+}
+
+.sf-radio > span {
+    min-width: 0;
+}
+
+.sf-dlg-note {
+    margin-top: 6px;
+    font-size: 0.86em;
+    line-height: 1.5;
+    opacity: 0.6;
+}
+
+.sf-dlg-note.is-warn {
+    opacity: 1;
+    color: var(--sf-warn);
+}
+
+/* 一句更淡的说明：默认值为什么不用改 */
+.sf-dlg-hint {
+    margin-top: 4px;
+    font-size: 0.84em;
+    line-height: 1.5;
+    opacity: 0.45;
+}
+
+.sf-dlg-foot {
+    flex: none;
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(6.2em, 1fr);
+    gap: 6px;
+    width: 100%;
+    max-width: 22em;
+    margin-left: auto;
+    padding: 10px 14px;
+    border-top: 1px solid var(--sf-line);
+}
+
+/* 楼层预览框 */
+.sf-br-prev {
+    margin-top: 2px;
+    padding: 9px 11px;
+    max-height: 34vh;
+    overflow: auto;
+    border: 1px solid var(--sf-line);
+    border-radius: 9px;
+    background: var(--sf-surface);
+    font-size: 0.95em;
+    line-height: 1.65;
+    word-break: break-word;
+}
+
+.sf-br-prev.is-empty {
+    opacity: 0.55;
+}
+
+/* 换行只作用在正文本身 —— 挂在容器上会把模板里的缩进也画成空行 */
+.sf-br-text {
+    white-space: pre-wrap;
+}
+
+.sf-br-text.is-clamped {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 9;
+    overflow: hidden;
+}
+
+.sf-br-note {
+    margin-bottom: 6px;
+    padding-bottom: 6px;
+    border-bottom: 1px dashed var(--sf-line);
+    font-size: 0.86em;
+    color: var(--sf-warn);
+}
+
+.sf-br-more {
+    margin-top: 6px;
+    padding: 3px 10px;
+    font-size: 0.86em;
+    border-radius: 999px;
+    border: 1px solid var(--sf-line);
+    background: var(--sf-surface-low);
+    color: inherit;
+    cursor: pointer;
+}
+
 /* ── 手机 / 竖屏 ────────────────────────────────────────────────────────── */
 /* 1220×2772 这类机器 CSS 视口约 407×924（DPR 3），这里按 360–460px 调。 */
 @media (max-width: 760px), (orientation: portrait) and (max-aspect-ratio: 3/4) {
@@ -1637,6 +2039,30 @@ body.sf-busy-open {
         border: none;
         border-radius: 0;
         box-shadow: none;
+    }
+
+    /* 小弹窗不铺满整屏：手机上留出边距，还是个「框」的样子 */
+    .sf-dlg {
+        padding: 12px;
+        align-items: center;
+    }
+
+    .sf-dlg-box {
+        width: 100%;
+        height: auto;
+        max-height: 88dvh;
+        border: 1px solid var(--sf-line);
+        border-radius: var(--sf-radius);
+        box-shadow: var(--sf-shadow);
+    }
+
+    .sf-dlg-body {
+        padding: 10px 12px;
+        font-size: 0.9em;
+    }
+
+    .sf-br-prev {
+        max-height: 40dvh;
     }
 
     /* 标题一行（右边挂个 × 关闭），操作按钮一行三个 */
@@ -1700,6 +2126,35 @@ body.sf-busy-open {
     .sf-book-bar {
         display: block;
     }
+
+    /* 聊天记录那行：标签 + 下拉占一行，两颗按钮摊平占下一行 */
+    .sf-bind-bar {
+        flex-wrap: wrap;
+        row-gap: 6px;
+        padding: 8px 10px;
+    }
+
+    .sf-bind-bar select {
+        flex: 1 1 calc(100% - 5.2em);
+        min-height: 38px;
+        font-size: 16px; /* iOS 聚焦不放大页面 */
+    }
+
+    .sf-bind-bar .sf-btn-sm {
+        flex: 1 1 0;
+        min-width: 0;
+        padding-left: 4px;
+        padding-right: 4px;
+    }
+
+    /* 起始幕跟两颗按钮挤在同一行：能缩但不抢位，别把按钮压成两行字 */
+    .sf-bind-bar .sf-off-wrap {
+        flex: 0 1 auto;
+        min-width: 0;
+        font-size: 0.75em;
+        gap: 3px;
+    }
+
 
     .sf-list-pane {
         display: none;
@@ -1814,8 +2269,12 @@ body.sf-busy-open {
         min-width: 2.4em;
     }
 
-    .sf-scene-group {
-        padding: 10px 12px 5px;
+    .sf-vol-head {
+        padding: 8px 12px 5px;
+    }
+
+    .sf-arc-head {
+        padding: 6px 12px 3px;
     }
 
     /* 正文：没选幕就整条不占地方；选了就升起来，列表照样在上面可点 */
@@ -2031,6 +2490,19 @@ body.sf-busy-open {
         min-height: 42px;
     }
 
+    /* 起始幕那颗小输入框：16px 是为了 iOS 聚焦不放大，但别跟着长到 42px 高，
+       弹窗里一行字配一个 42px 的方块会很突兀 */
+    .sf-modal .sf-off-input.text_pole,
+    .sf-bind-bar .sf-off-input.text_pole {
+        font-size: 16px;
+        min-height: 0;
+        height: 2.2em;
+        width: 3.4em;
+        padding: 0 4px;
+        text-align: center;
+        vertical-align: middle;
+    }
+
     .sf-range input {
         width: 66px;
     }
@@ -2109,6 +2581,12 @@ body.sf-busy-open {
 /* 超窄屏（≤380px）再收一档 */
 @media (max-width: 380px) {
     .sf-scene-meta {
+        display: none;
+    }
+
+    /* 「起始第」四个字在这档太占地方，留着它「绑定当前」会被挤成两行。
+       缩成「[1] 幕」，意思靠 title 和旁边那行的「聊天记录」兜着。 */
+    .sf-bind-bar .sf-off-wrap > span:first-child {
         display: none;
     }
 
