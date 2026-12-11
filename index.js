@@ -85,13 +85,18 @@ const TITLE_MODES = [
 ];
 
 /**
- * 当前列表里的幕行（搜索只切 display，不重建 DOM）。
- * 一本书动辄两千幕，重建一次光强制重排就 1 秒，手机上等于卡死。
+ * 虚拟滚动列表状态：千幕/万幕书库只渲染可视区 + 上下缓冲区的 ~40 行 DOM，
+ * 搜索与滚动都只操作轻量 JS 数组，彻底消除卡死。
  */
-let sceneRows = [];
-/** 卷头 / 章头，整组被筛掉时要跟着藏 */
-let sceneHeads = [];
+let virtualAllItems = [];
+let virtualFiltered = [];
+let virtualOffsets = [];
+let virtualTotalHeight = 0;
+let virtualWindow = { start: -1, end: -1 };
+let virtualRaf = 0;
 let sceneFilterTimer = 0;
+const VIRTUAL_HEIGHTS = { vol: 32, arc: 30, scene: 38 };
+const VIRTUAL_OVERSCAN_PX = 500;
 
 // 皮肤：auto 完全跟随酒馆主题，其余是自带配色（只覆盖 --sf-* 变量），custom 用用户自己写的 CSS
 const THEMES = [
@@ -170,13 +175,36 @@ async function refreshCorpora() {
 
 async function loadCurrentPack() {
     if (!state.corpusId) state.pack = null;
-    else if (isForeignId(state.corpusId)) state.pack = await foreign.getCorpus(rawId(state.corpusId));
-    else state.pack = await store.getCorpus(state.corpusId);
+    else if (isForeignId(state.corpusId)) state.pack = await foreign.getCorpusMeta(rawId(state.corpusId));
+    else state.pack = await store.getCorpusMeta(state.corpusId);
+    if (state.pack) state.pack._isForeign = isForeignId(state.corpusId);
     state.sceneIndex = -1;
     state.exportables = null;
     // 分卷可能是上一本书留下来的，读进来先清掉对不上的，否则侧栏会算成「0 幕」
     normalizeScope();
     renderPanelMeta();
+}
+
+const textsLoadInflight = new WeakMap();
+/** 按需加载书库正文（textsData）：首屏与千幕浏览不读正文，点开阅读或导出时再加载并缓存。 */
+async function ensurePackTexts(pack) {
+    if (!pack || pack._textsLoaded !== false) return pack;
+    if (textsLoadInflight.has(pack)) return textsLoadInflight.get(pack);
+    const p = (async () => {
+        const texts = pack._isForeign
+            ? await foreign.getCorpusTexts(pack.id)
+            : await store.getCorpusTexts(pack.id);
+        pack.textsData = texts || {};
+        pack._textsLoaded = true;
+        if (allScenesCache.pack === pack) allScenesCache.pack = null;
+        if (scopedCache.pack === pack) scopedCache.pack = null;
+        if (state.pack === pack) state.exportables = null;
+        return pack;
+    })().finally(() => {
+        textsLoadInflight.delete(pack);
+    });
+    textsLoadInflight.set(pack, p);
+    return p;
 }
 
 /** 换书：下拉框、书库列表都走这里，保证两边状态一致。 */
@@ -238,22 +266,44 @@ function renderBookSelect() {
 let reportCache = { pack: null, report: null };
 function structureReport(pack) {
     if (reportCache.pack === pack && reportCache.report) return reportCache.report;
-    const report = importer.inspectCorpusStructure(pack);
+    const report = importer.inspectCorpusStructure(pack, { fast: true });
     reportCache = { pack, report };
     return report;
 }
 
+let allScenesCache = { pack: null, list: null };
+/** 整书无正文拍平列表缓存：各处复用，避免反复扫全书。 */
+function allScenesOf(pack) {
+    if (!pack) return [];
+    if (allScenesCache.pack === pack && allScenesCache.list) return allScenesCache.list;
+    const list = flattenScenes(pack, '', { withText: false });
+    allScenesCache = { pack, list };
+    return list;
+}
+
 let scopedCache = { pack: null, scope: '', from: '', to: '', chapter: '', list: null };
+/** 按 1-based 幕序号范围过滤 */
+function filterBySceneRange(list, from, to) {
+    const f = Number(from) || 0;
+    const t = Number(to) || 0;
+    if (!f && !t) return list;
+    const start = f > 0 ? f - 1 : 0;
+    const end = t > 0 ? t : list.length;
+    return list.slice(start, end);
+}
+
 /**
- * 当前分卷 + 章节范围内的幕。
+ * 当前分卷 + 幕范围内的幕。
  * **不拼正文** —— 正文由 sceneTextOf 按需拼（右栏预览、真正写盘的那几幕）。
  * 同一组参数只拍一次。
  */
 function scopedScenes(pack, scope, from, to, chapter = '') {
     const c = scopedCache;
     if (c.pack === pack && c.scope === scope && c.from === from && c.to === to && c.chapter === chapter && c.list) return c.list;
-    let list = filterByChapter(flattenScenes(pack, scope, { withText: false }), from, to);
-    if (chapter) list = list.filter((s) => String(s.arcTitle || '') === chapter);
+    const base = (!scope && !from && !to)
+        ? allScenesOf(pack)
+        : filterBySceneRange(flattenScenes(pack, scope, { withText: false }), from, to);
+    const list = chapter ? base.filter((s) => String(s.arcTitle || '') === chapter) : base;
     scopedCache = { pack, scope, from, to, chapter, list };
     return list;
 }
@@ -270,7 +320,7 @@ function renderPanelMeta() {
     const all = exportableList(state.pack);
     const totalScenes = structureReport(state.pack).sceneCount;
     // 导出设置现在只有一套：分卷 + 章节范围都在导出确认页里改
-    const picked = filterByChapter(flattenScenes(state.pack, state.scope, { withText: false }), state.exportFrom, state.exportTo)
+    const picked = scopedScenes(state.pack, state.scope, state.exportFrom, state.exportTo, '')
         .filter((s) => s.hasText);
     const chars = picked.reduce((n, s) => n + (Number(s.chars) || 0), 0);
     const start = picked.length ? indexOfScene(all, picked[0]) : -1;
@@ -323,8 +373,8 @@ function injectDrawer() {
                     <input type="checkbox" id="sf_par" class="sf-switch" />
                 </label>
                 <div id="sf_par_stat" class="sf-swhint"></div>
-                <div class="sf-subgroup">
-                    <label class="sf-swrow" title="两个插件都跑完、且有失败时，倒计时到点自动重试失败的那一项（成功的结果保持不动）。重试会再花一次 API 费用，默认关。">
+                <div id="sf_par_sub" class="sf-subgroup">
+                    <label id="sf_auto_retry_row" class="sf-swrow" title="两个插件都跑完、且有失败时，倒计时到点自动重试失败的那一项（成功的结果保持不动）。重试会再花一次 API 费用，默认关。">
                         <span class="sf-swlabel">失败后自动重试</span>
                         <input type="checkbox" id="sf_auto_retry" class="sf-switch" />
                     </label>
@@ -361,6 +411,11 @@ function injectDrawer() {
     $('#sf_corpus').on('change', async function () {
         await selectBook(String($(this).val() || ''));
     });
+    // 弹窗挂在 body 上（在 .openDrawer 外面）：酒馆 $('html') 的全局 touchstart/mousedown
+    // 监听会认为「点在了抽屉外面」而把插件侧栏收起，在弹窗层拦住冒泡即可。
+    $(document.body).off('touchstart.sfModal mousedown.sfModal').on('touchstart.sfModal mousedown.sfModal', '.sf-modal', (e) => {
+        e.stopPropagation();
+    });
     $('#sf_open_manager').on('click', () => openManager());
     // 导出设置（分卷 / 章节范围 / 楼层标题）全在确认页里，这里只有一颗按钮
     $('#sf_export').on('click', () => runExport());
@@ -368,8 +423,10 @@ function injectDrawer() {
     $('#sf_unbind').on('click', unbindCurrentChat);
     $('#sf_par').prop('checked', state.parallelLore).on('change', async function () {
         state.parallelLore = $(this).prop('checked');
+        syncDelayRow();
         persistSettings();
         applyParallel();
+        applyDockAuto();
     });
     applyParallel();
     $('#sf_auto_retry').prop('checked', state.autoRetry).on('change', function () {
@@ -408,20 +465,37 @@ function injectDrawer() {
     });
 }
 
-/** 倒计时 / 自动重试次数只在自动重试开着的时候才有意义，关着就整行压暗、点不动 */
+/** 子菜单联动：并发关着时整个子菜单置灰禁用；并发开着但自动重试关着时，仅置灰禁用倒计时与次数 */
 function syncDelayRow() {
-    const off = !state.autoRetry;
-    $('#sf_delay_row').toggleClass('is-off', off);
-    $('#sf_retrymax_row').toggleClass('is-off', off);
+    const parOff = !state.parallelLore;
+    const subOff = parOff || !state.autoRetry;
+    $('#sf_par_sub').toggleClass('is-off', parOff);
+    $('#sf_auto_retry_row').toggleClass('is-off', parOff);
+    $('#sf_auto_retry').prop('disabled', parOff);
+    $('#sf_delay_row').toggleClass('is-off', subOff);
+    $('#sf_retrymax_row').toggleClass('is-off', subOff);
+    $('#sf_auto_delay').prop('disabled', subOff);
+    $('#sf_retry_max').prop('disabled', subOff);
 }
 
-/** 一个开关：LoreCodex 和向量召回并发。开不起来就当没开，不影响聊天。 */
+let parallelProbeTimer = 0;
+
+/** 并发开关：开启时启用抢跑与浮板接管；关闭时彻底退回原生提示与串行执行 */
 function applyParallel() {
+    if (parallelProbeTimer) {
+        clearInterval(parallelProbeTimer);
+        parallelProbeTimer = 0;
+    }
     if (!state.parallelLore) {
+        try { parallel.setObserve(false); } catch (_) { /* 忽略 */ }
         try { parallel.setEnabled(false); } catch (_) { /* 没装成功过，无所谓 */ }
+        dockSources?.stop();
+        dock.stop();
         $('#sf_par_stat').text('');
         return;
     }
+    setupDock();
+    try { parallel.setObserve(true); } catch (err) { console.warn('[ActLink] 浮板没接上 LoreCodex', err); }
     try {
         // 不在这里拦「找不到拦截器」：LoreCodex 可能比我们加载得晚，
         // 模块会在每次 generation_started 重新套壳，等它出现就自动接上
@@ -434,10 +508,13 @@ function applyParallel() {
     renderParStat();
     // 面板刚打开时 LoreCodex 可能还没定义，盯一小会儿把状态行补对
     let n = 0;
-    const timer = setInterval(() => {
+    parallelProbeTimer = setInterval(() => {
         n += 1;
         renderParStat();
-        if (parallel.available() || n > 20) clearInterval(timer);
+        if (parallel.available() || n > 20) {
+            clearInterval(parallelProbeTimer);
+            parallelProbeTimer = 0;
+        }
     }, 500);
 }
 
@@ -477,7 +554,7 @@ function joinNote(a, b) {
 
 function applyDockAuto() {
     if (!dockReady) return;
-    dock.setAuto(state.autoRetry, state.autoRetryDelay);
+    dock.setAuto(state.parallelLore && state.autoRetry, state.autoRetryDelay);
 }
 
 /** 把「自动重试次数」推给浮板。手动重试不受它限制，所以壳那边不需要知道这个数 */
@@ -551,7 +628,26 @@ async function decideForDock() {
     return lore && lore.status === 'running' ? 'retry' : 'wait';
 }
 
+function isShujukuHybridAlgo() {
+    try {
+        const ctx = ctxOf();
+        const scoped = ctx?.chatMetadata?.TavernDB_ACU_ScopedConfig
+            || ctx?.chat?.[0]?.TavernDB_ACU_ScopedConfig;
+        if (!scoped || typeof scoped !== 'object') return false;
+        const hm = scoped.hybridAlgoModeByIsolationKey;
+        if (hm && typeof hm === 'object' && Object.values(hm).some((v) => v && v.enabled === true)) {
+            return true;
+        }
+        const fm = scoped.fillModeByIsolationKey;
+        if (fm && typeof fm === 'object' && Object.values(fm).some((v) => v && v.mode === 'hybrid_algo')) {
+            return true;
+        }
+    } catch (_) { /* 忽略 */ }
+    return false;
+}
+
 function onDockStarted(type, _params, dryRun) {
+    if (!state.parallelLore) return;
     // quiet 生成（别的插件做摘要）不是主线这一轮：记一笔就走，等它自己的
     // generation_ended 到来时别去把主线浮板关掉
     if (type === 'quiet') { quietDepth += 1; return; }
@@ -564,26 +660,37 @@ function onDockStarted(type, _params, dryRun) {
         retryable: { db: !!dockRetry, lore: loreOk },
         items,
     });
-    if (opened) dockSources?.start();
+    if (opened) {
+        dockSources?.start();
+        // 混合算法召回为本地 <5ms 算法且不弹 .acu-notice-bubble，提前标为执行中以免一直显示「等待中」
+        if (isShujukuHybridAlgo()) dock.run('db', '混合算法召回');
+    }
 }
 
 /**
- * 数据库这一摊干完了。两个事件各管一种模式：
+ * 数据库这一摊干完了。三个事件各管一种路径：
  *   GENERATION_AFTER_COMMANDS → 剧情推进（llm / 交火）
- *   USER_MESSAGE_RENDERED     → 向量召回（向量表格）
+ *   USER_MESSAGE_RENDERED     → 向量召回 / 混合算法召回（普通发送）
+ *   WORLDINFO_ENTRIES_LOADED  → 向量召回 / 混合算法召回（重生成 / 滑动 / 继续）
  * 监听器排最后 = 跑在它之后（酒馆是逐个 await 监听器的）。
  *
  * 我们自己重试时派发的同名事件要放过：那时候的结论由 db-retry 自己读气泡，
  * 这里再收一次会把「重试中」提前盖成「失败」。
  */
 function onDbGate(kind, type, dryRun) {
-    if (isSynthetic()) return;
+    if (!state.parallelLore || isSynthetic()) return;
     if (!dockSources || !dock.isOpen() || dryRun || type === 'quiet') return;
     const st = dock.snapshot()?.items?.db?.status;
     // 已经有结论就不再动（两个事件会先后到）
     if (st && st !== 'idle' && st !== 'running') return;
     if (!dockSources.dbSeen) {
-        // 剧情推进这一趟没见到气泡：可能是向量模式，等 USER_MESSAGE_RENDERED 再说
+        // 剧情推进这一趟没见到气泡：可能是向量模式或混合算法模式，等后续事件再说
+        if (kind === 'plot') return;
+        // 混合算法召回不弹气泡，在 USER_MESSAGE_RENDERED / WORLDINFO_ENTRIES_LOADED 门内已完成，直接记为完成而非隐藏
+        if (isShujukuHybridAlgo()) {
+            dock.done('db', { ok: true, note: '混合算法召回' });
+            return;
+        }
         if (kind === 'vector') dock.hide('db');
         return;
     }
@@ -592,6 +699,7 @@ function onDbGate(kind, type, dryRun) {
 }
 
 function onDockEnded() {
+    if (!state.parallelLore) return;
     // 别的插件的 quiet 生成结束了，主线这一轮还没完
     if (quietDepth > 0) { quietDepth -= 1; return; }
     if (!dock.isOpen()) {
@@ -607,6 +715,7 @@ function onDockEnded() {
     if (snap.items.db.status === 'idle' || snap.items.db.status === 'running') {
         const r = dockSources?.finishDb();
         if (r?.seen) dock.done('db', { ok: r.ok, err: r.err });
+        else if (isShujukuHybridAlgo()) dock.done('db', { ok: true, note: '混合算法召回' });
         else dock.hide('db');
     }
     if (snap.items.lore.status === 'idle' || snap.items.lore.status === 'running') dock.hide('lore');
@@ -701,20 +810,23 @@ function setupDock() {
         console.warn('[ActLink] 浮板没接上 LoreCodex', err);
     }
 
-    const es = ctxOf().eventSource;
+    const ctx = ctxOf();
+    const es = ctx.eventSource;
+    const evTypes = ctx.eventTypes || {};
     const first = (ev, fn) => (typeof es.makeFirst === 'function' ? es.makeFirst(ev, fn) : es.on(ev, fn));
     const last = (ev, fn) => (typeof es.makeLast === 'function' ? es.makeLast(ev, fn) : es.on(ev, fn));
-    first('generation_started', onDockStarted);
-    last('GENERATION_AFTER_COMMANDS', (type, _p, dryRun) => onDbGate('plot', type, dryRun));
-    last('USER_MESSAGE_RENDERED', () => onDbGate('vector'));
-    es.on('generation_ended', onDockEnded);
-    es.on('generation_stopped', () => {
+    first(evTypes.GENERATION_STARTED || 'generation_started', onDockStarted);
+    last(evTypes.GENERATION_AFTER_COMMANDS || 'GENERATION_AFTER_COMMANDS', (type, _p, dryRun) => onDbGate('plot', type, dryRun));
+    last(evTypes.USER_MESSAGE_RENDERED || 'user_message_rendered', () => onDbGate('vector'));
+    last(evTypes.WORLDINFO_ENTRIES_LOADED || 'worldinfo_entries_loaded', () => onDbGate('worldinfo'));
+    es.on(evTypes.GENERATION_ENDED || 'generation_ended', onDockEnded);
+    es.on(evTypes.GENERATION_STOPPED || 'generation_stopped', () => {
         quietDepth = 0;
         // 酒馆的停止键（不是浮板那个）也要把它藏起来的气泡还回去
         dockSources?.stop();
         dock.stop();
     });
-    es.on('chat_id_changed', () => {
+    es.on(evTypes.CHAT_CHANGED || 'chat_id_changed', () => {
         quietDepth = 0;
         dockSources?.stop();
         dock.stop();
@@ -857,6 +969,11 @@ const X_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.3 4.3l7.
 const closeBtn = (id, label = '关闭') => `<button type="button" id="${id}" class="sf-x-btn" title="${label}" aria-label="${label}">${X_ICON}</button>`;
 
 function closeManager() {
+    if (virtualRaf) {
+        cancelAnimationFrame(virtualRaf);
+        virtualRaf = 0;
+    }
+    $(window).off('.sfvscroll');
     $('#sf_modal').remove();
     $('body').removeClass('sf-modal-open');
 }
@@ -1135,7 +1252,7 @@ function renderDetail() {
         return;
     }
     const report = structureReport(state.pack);
-    const all = flattenScenes(state.pack, '', { withText: false });
+    const all = allScenesOf(state.pack);
     // 楼层表按整本书算，跟当前分卷/章节范围无关；直接用上面那份，不再拍一遍
     state.sceneIndexMap = buildSceneIndexMap(all);
     // 顺手记下「能导出的是哪几幕」——侧栏对照行、导出起点、按钮上限都要用，别再 flatten 一遍
@@ -1175,7 +1292,7 @@ function renderDetail() {
                    state.chapterOnly
                        ? `只看《${esc(state.chapterOnly)}》`
                        : (state.exportFrom || state.exportTo
-                           ? `第 ${esc(state.exportFrom || '1')}–${esc(state.exportTo || '末')} 章`
+                           ? `第 ${esc(state.exportFrom || '1')}–${esc(state.exportTo || '末')} 幕`
                            : ''),
                ].filter(Boolean).join(' · ')}
                · 全书 ${all.length} 幕
@@ -1185,7 +1302,7 @@ function renderDetail() {
 
     const readonlyHtml = isForeignId(state.corpusId)
         ? `<div class="sf-readonly">
-               <div class="sf-readonly-text"><b>只读</b>这本书来自 LoreCodex 的书库。可以看、可以导出到聊天记录，但改不了也删不掉。</div>
+               <div class="sf-readonly-text">这本书来自LoreCodex 的书库无法删除。</div>
                <button type="button" id="sf_adopt" class="menu_button sf-btn-sm sf-btn-primary">转为我的书库</button>
            </div>`
         : '';
@@ -1251,17 +1368,12 @@ function renderDetail() {
     renderScenes();
     renderReader();
     syncExportButton();
+    $d.off('.sfvscroll').on('scroll.sfvscroll', scheduleVirtualWindow);
+    $(window).off('.sfvscroll').on('resize.sfvscroll', scheduleVirtualWindow);
 }
 
 /**
- * 幕列表：按 卷 → 章 → 幕 三级排，跟 LoreCodex 那边看到的结构一致。
- *
- * 章头**每章都画**。以前只在「一章被切成多幕」时才画，结果 LoreCodex 那种
- * 「一章一幕」的书整本只剩卷头，看上去像没分章 —— 用户要的就是按章分组。
- * 一章只有一幕、且幕名和章名一模一样时，幕行里不再重复一遍章名（只留幕号和字数）。
- *
- * 左边的号是**幕号**（整本第几幕，1 起），不是楼层号：楼层号要减掉绑定的起始幕，
- * 两套号同时摆出来只会让人算错，楼层号放进建分支按钮的 title 里。
+ * 幕列表：按 卷 → 章 → 幕 三级拍平为轻量 JS 虚拟列表，按需只渲染可视区窗口。
  */
 function renderScenes() {
     const $box = $('#sf_scenes');
@@ -1271,7 +1383,6 @@ function renderScenes() {
     const canBranch = !!b && !b.gone;
     const totalScenes = exportableScenes();
 
-    // 每章几幕、多少字 —— 章头那行要用；只统计当前范围里的
     const arcStat = new Map();
     for (const s of list) {
         const k = String(s.arcTitle || '');
@@ -1281,159 +1392,219 @@ function renderScenes() {
         arcStat.set(k, cur);
     }
 
-    const parts = [];
+    const items = [];
     let lastSeries = null;
     let lastArc = null;
-    let arcBuf = [];
-
-    const flushArc = () => {
-        if (!arcBuf.length) return;
-        parts.push(...arcBuf.map((x) => x.html));
-        arcBuf = [];
-    };
+    let curVolIdx = -1;
+    let curArcIdx = -1;
 
     list.forEach((s, i) => {
-        const si = sceneIndexOf(s, i);          // 整本第几幕（0 基）
-        const no = si + 1;                      // 给人看的幕号（1 起）
+        const si = sceneIndexOf(s, i);
+        const no = si + 1;
         const floor = canBranch ? bindingsLib.floorAt(b, si, totalScenes) : null;
 
         if ((s.series || '') !== lastSeries) {
-            flushArc();
             lastArc = null;
+            curArcIdx = -1;
             lastSeries = s.series || '';
-            if (lastSeries) parts.push(`<div class="sf-vol-head">${esc(lastSeries)}</div>`);
+            if (lastSeries) {
+                curVolIdx = items.length;
+                items.push({ kind: 'vol', series: lastSeries });
+            } else {
+                curVolIdx = -1;
+            }
         }
         const arcKey = String(s.arcTitle || '');
         if (arcKey !== lastArc) {
-            flushArc();
             lastArc = arcKey;
             if (arcKey) {
                 const st = arcStat.get(arcKey) || { count: 1, chars: s.chars };
-                const only = state.chapterOnly === arcKey;
-                parts.push(`<div class="sf-arc-head${only ? ' is-only' : ''}" data-arc="${esc(arcKey)}" role="button" tabindex="0" title="${only ? '取消「只看这一章」' : '只看这一章'}">
-                    <span class="sf-arc-name">${esc(arcKey)}</span>
-                    <span class="sf-arc-meta">${st.count} 幕 · ${fmtChars(st.chars)}</span>
-                    <span class="sf-arc-only">${only ? '取消' : '只看'}</span>
-                </div>`);
+                curArcIdx = items.length;
+                items.push({
+                    kind: 'arc',
+                    arcKey,
+                    count: st.count,
+                    chars: st.chars,
+                    only: state.chapterOnly === arcKey,
+                });
+            } else {
+                curArcIdx = -1;
             }
         }
 
-        const active = i === state.sceneIndex ? ' active' : '';
-        const over = canBranch && !!s.hasText && floor === null;
-        const branch = floor !== null
-            ? `<button type="button" class="sf-scene-branch" data-si="${si}" title="在第 ${floor} 楼新建分支"><i class="fa-solid fa-code-branch"></i></button>`
-            : '';
-        // 导出放在分支右边：分支按钮位置固定，导出永远在它外侧
-        const exp = s.hasText
-            ? `<button type="button" class="sf-scene-exp" data-i="${i}" title="导出第 1 幕到这一幕"><i class="fa-solid fa-file-export"></i></button>`
-            : '';
-        // 章头已经写了章名：行里别再重复一遍章号。
-        // 有幕名 → 幕名（去掉重复的章号）；没幕名 → 章名，一章多幕补序号「章名 2」。
-        const rowTitle = sceneLabel(s);
-        // 标签来自 LoreCodex 的 tone_tags：显示出来，搜索框也认
-        const tags = Array.isArray(s.tags) ? s.tags.slice(0, 2) : [];
-        const tagsHtml = tags.length
-            ? `<span class="sf-scene-tags">${tags.map((t) => `<span class="sf-scene-tag">${esc(t)}</span>`).join('')}</span>`
-            : '';
-        arcBuf.push({
-            chars: s.chars,
-            html: `<div class="sf-scene${active}${over ? ' is-over' : ''}" data-i="${i}" data-no="${no}" data-floor="${floor === null ? '' : floor}" role="button" tabindex="0" title="${esc(rowTitle)}">
-                <span class="sf-scene-no">${no}</span>
-                <span class="sf-scene-title">${esc(rowTitle)}</span>
-                ${tagsHtml}
-                <span class="sf-scene-acts">${branch}${exp}</span>
-                <span class="sf-scene-meta">${fmtChars(s.chars)}</span>
-            </div>`,
+        items.push({
+            kind: 'scene',
+            i,
+            si,
+            no,
+            floor,
+            scene: s,
+            over: canBranch && !!s.hasText && floor === null,
+            rowTitle: sceneLabel(s),
+            tags: Array.isArray(s.tags) ? s.tags.slice(0, 2) : [],
+            volIdx: curVolIdx,
+            arcIdx: curArcIdx,
+            hay: undefined,
         });
     });
-    flushArc();
 
-    if (!parts.length) {
-        sceneRows = [];
-        sceneHeads = [];
-        $box.html(list.length
-            ? '<div class="sf-empty">没有匹配的幕，换个关键词。</div>'
-            : '<div class="sf-empty">当前范围内没有幕 —— 换个分卷，或点「全部」清掉章节范围。</div>');
+    virtualAllItems = items;
+    if (!items.length) {
+        virtualFiltered = [];
+        virtualOffsets = [];
+        virtualTotalHeight = 0;
+        virtualWindow = { start: -1, end: -1 };
+        $box.html('<div class="sf-empty">当前范围内没有幕 —— 换个分卷，或点「全部」清掉章节范围。</div>');
         return;
     }
-    $box.html(parts.join(''));
-    indexSceneRows($box, list);
     applySceneFilter();
     bindSceneEvents($box);
 }
 
-/**
- * 把刚插进去的那一堆行收进 sceneRows：搜索时只切 class，不再碰 innerHTML。
- * 顺手记下每行属于哪个卷头 / 章头，好让「整组都被筛掉」的组头跟着一起藏。
- */
-function indexSceneRows($box, list) {
-    sceneRows = [];
-    sceneHeads = [];
-    let volHead = null;
-    let arcHead = null;
-    const kids = $box[0]?.children || [];
-    for (let k = 0; k < kids.length; k += 1) {
-        const el = kids[k];
-        if (el.classList.contains('sf-vol-head')) {
-            volHead = el;
-            arcHead = null;
-            sceneHeads.push(el);
-            continue;
-        }
-        if (el.classList.contains('sf-arc-head')) {
-            arcHead = el;
-            sceneHeads.push(el);
-            continue;
-        }
-        if (!el.classList.contains('sf-scene')) continue;
-        const i = Number(el.dataset.i);
-        const scene = list[i];
-        if (!scene) continue;
-        sceneRows.push({
-            el,
-            scene,
-            no: Number(el.dataset.no) || i + 1,
-            floor: el.dataset.floor === '' ? null : Number(el.dataset.floor),
-            volHead,
-            arcHead,
-        });
+function renderVirtualItemHtml(item) {
+    if (item.kind === 'vol') {
+        return `<div class="sf-vol-head">${esc(item.series)}</div>`;
     }
+    if (item.kind === 'arc') {
+        return `<div class="sf-arc-head${item.only ? ' is-only' : ''}" data-arc="${esc(item.arcKey)}" role="button" tabindex="0" title="${item.only ? '取消「只看这一章」' : '只看这一章'}">
+            <span class="sf-arc-name">${esc(item.arcKey)}</span>
+            <span class="sf-arc-meta">${item.count} 幕 · ${fmtChars(item.chars)}</span>
+            <span class="sf-arc-only">${item.only ? '取消' : '只看'}</span>
+        </div>`;
+    }
+    const active = item.i === state.sceneIndex ? ' active' : '';
+    const branch = item.floor !== null
+        ? `<button type="button" class="sf-scene-branch" data-si="${item.si}" title="在第 ${item.floor} 楼新建分支"><i class="fa-solid fa-code-branch"></i></button>`
+        : '';
+    const exp = item.scene.hasText
+        ? `<button type="button" class="sf-scene-exp" data-i="${item.i}" title="导出第 1 幕到这一幕"><i class="fa-solid fa-file-export"></i></button>`
+        : '';
+    const tagsHtml = item.tags.length
+        ? `<span class="sf-scene-tags">${item.tags.map((t) => `<span class="sf-scene-tag">${esc(t)}</span>`).join('')}</span>`
+        : '';
+    return `<div class="sf-scene${active}${item.over ? ' is-over' : ''}" data-i="${item.i}" data-no="${item.no}" data-floor="${item.floor === null ? '' : item.floor}" role="button" tabindex="0" title="${esc(item.rowTitle)}">
+        <span class="sf-scene-no">${item.no}</span>
+        <span class="sf-scene-title">${esc(item.rowTitle)}</span>
+        ${tagsHtml}
+        <span class="sf-scene-acts">${branch}${exp}</span>
+        <span class="sf-scene-meta">${fmtChars(item.scene.chars)}</span>
+    </div>`;
 }
 
-/**
- * 按当前关键词把行藏起来。
- * 只改 display，2000 行也就几毫秒；以前每敲一个字都重建一次 DOM，
- * 光强制重排就 1 秒多，手机上基本没法用。
- */
+function findVirtualIndexByOffset(targetY) {
+    const n = virtualFiltered.length;
+    let lo = 0;
+    let hi = n - 1;
+    let ans = n;
+    while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        const h = VIRTUAL_HEIGHTS[virtualFiltered[mid].kind] || 38;
+        if (virtualOffsets[mid] + h >= targetY) {
+            ans = mid;
+            hi = mid - 1;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    return Math.min(ans, Math.max(0, n - 1));
+}
+
+function renderVirtualWindow(force = false) {
+    const box = document.getElementById('sf_detail');
+    const scenesEl = document.getElementById('sf_scenes');
+    if (!box || !scenesEl) return;
+    const n = virtualFiltered.length;
+    if (!n) return;
+
+    const scenesTop = scenesEl.offsetTop;
+    const viewTop = box.scrollTop;
+    const viewH = box.clientHeight || 600;
+    const relTop = Math.max(0, viewTop - scenesTop - VIRTUAL_OVERSCAN_PX);
+    const relBot = Math.max(0, viewTop + viewH - scenesTop + VIRTUAL_OVERSCAN_PX);
+
+    const start = findVirtualIndexByOffset(relTop);
+    let end = start;
+    while (end + 1 < n && virtualOffsets[end + 1] <= relBot) {
+        end += 1;
+    }
+
+    if (!force && start === virtualWindow.start && end === virtualWindow.end) return;
+    virtualWindow = { start, end };
+
+    const topPx = virtualOffsets[start] || 0;
+    const lastH = VIRTUAL_HEIGHTS[virtualFiltered[end].kind] || 38;
+    const botPx = Math.max(0, virtualTotalHeight - (virtualOffsets[end] + lastH));
+
+    const parts = [];
+    if (topPx > 0) parts.push(`<div class="sf-vspace" style="height:${topPx}px"></div>`);
+    for (let k = start; k <= end; k += 1) {
+        parts.push(renderVirtualItemHtml(virtualFiltered[k]));
+    }
+    if (botPx > 0) parts.push(`<div class="sf-vspace" style="height:${botPx}px"></div>`);
+    scenesEl.innerHTML = parts.join('');
+}
+
+function scheduleVirtualWindow() {
+    if (virtualRaf) return;
+    virtualRaf = requestAnimationFrame(() => {
+        virtualRaf = 0;
+        renderVirtualWindow(false);
+    });
+}
+
+/** 过滤轻量 JS 数组后重建偏移表并刷新可视窗口。 */
 function applySceneFilter() {
     const $box = $('#sf_scenes');
-    if (!$box.length || !sceneRows.length) return;
+    if (!$box.length || !virtualAllItems.length) return;
     const q = String(state.sceneQuery || '').trim();
     const qLower = q.toLowerCase();
     const chapQuery = chapterQueryNumber(q);
     const numeric = chapQuery === null && /^[0-9]+$/.test(q);
-    const keep = new Set();
-    let shown = 0;
-    for (let k = 0; k < sceneRows.length; k += 1) {
-        const row = sceneRows[k];
-        const hit = !q || sceneHit(row, q, qLower, chapQuery, numeric);
-        if (hit) {
-            shown += 1;
-            if (row.volHead) keep.add(row.volHead);
-            if (row.arcHead) keep.add(row.arcHead);
+
+    let filtered;
+    if (!q) {
+        filtered = virtualAllItems;
+    } else {
+        const keepHeads = new Set();
+        const matchedScenes = [];
+        for (let k = 0; k < virtualAllItems.length; k += 1) {
+            const item = virtualAllItems[k];
+            if (item.kind !== 'scene') continue;
+            if (sceneHit(item, q, qLower, chapQuery, numeric)) {
+                matchedScenes.push(k);
+                if (item.volIdx >= 0) keepHeads.add(item.volIdx);
+                if (item.arcIdx >= 0) keepHeads.add(item.arcIdx);
+            }
         }
-        row.el.classList.toggle('sf-off', !hit);
+        if (!matchedScenes.length) {
+            virtualFiltered = [];
+            virtualOffsets = [];
+            virtualTotalHeight = 0;
+            virtualWindow = { start: -1, end: -1 };
+            $box.html('<div id="sf_scene_empty" class="sf-empty">没有匹配的幕，换个关键词。</div>');
+            return;
+        }
+        const matchSet = new Set(matchedScenes);
+        filtered = [];
+        for (let k = 0; k < virtualAllItems.length; k += 1) {
+            const item = virtualAllItems[k];
+            if (item.kind === 'scene' ? matchSet.has(k) : keepHeads.has(k)) {
+                filtered.push(item);
+            }
+        }
     }
-    for (let k = 0; k < sceneHeads.length; k += 1) {
-        sceneHeads[k].classList.toggle('sf-off', !keep.has(sceneHeads[k]));
+
+    const offsets = new Array(filtered.length);
+    let y = 0;
+    for (let k = 0; k < filtered.length; k += 1) {
+        offsets[k] = y;
+        y += VIRTUAL_HEIGHTS[filtered[k].kind] || 38;
     }
-    let $empty = $box.children('#sf_scene_empty');
-    if (!shown) {
-        if (!$empty.length) $empty = $('<div id="sf_scene_empty" class="sf-empty"></div>').appendTo($box);
-        $empty.text('没有匹配的幕，换个关键词。');
-    } else if ($empty.length) {
-        $empty.remove();
-    }
+    virtualFiltered = filtered;
+    virtualOffsets = offsets;
+    virtualTotalHeight = y;
+    virtualWindow = { start: -1, end: -1 };
+    renderVirtualWindow(true);
 }
 
 /** 搜索框防抖：连打几个字只筛一次 */
@@ -1513,15 +1684,24 @@ function sceneHit(row, q, qLower, chapQuery, numeric) {
     return rowHay(row).includes(qLower);
 }
 
-/** 选中一幕：只更新高亮和右侧正文，不重排列表（否则手机上一刷新就跳回顶部）。 */
+/** 选中一幕：更新高亮和右侧正文；若目标行在虚拟窗口外则先滚到附近再高亮。 */
 function selectScene(i) {
     const list = state.exportSet || [];
     if (!Number.isInteger(i) || i < 0 || !list[i]) return;
     state.sceneIndex = i;
     state.readerOpen = true;
-    // 只找上一个选中的那一行，别去扫两千行
     $('#sf_scenes .sf-scene.active').removeClass('active');
-    const el = document.querySelector(`#sf_scenes .sf-scene[data-i="${i}"]`);
+    let el = document.querySelector(`#sf_scenes .sf-scene[data-i="${i}"]`);
+    if (!el) {
+        const idx = virtualFiltered.findIndex((it) => it.kind === 'scene' && it.i === i);
+        const box = document.getElementById('sf_detail');
+        const scenesEl = document.getElementById('sf_scenes');
+        if (idx >= 0 && box && scenesEl) {
+            box.scrollTop = Math.max(0, scenesEl.offsetTop + (virtualOffsets[idx] || 0) - 80);
+            renderVirtualWindow(true);
+            el = document.querySelector(`#sf_scenes .sf-scene[data-i="${i}"]`);
+        }
+    }
     if (el) {
         el.classList.add('active');
         keepRowVisible(el);
@@ -1529,6 +1709,12 @@ function selectScene(i) {
     renderReader();
     const body = document.getElementById('sf_reader_body');
     if (body) body.scrollTop = 0;
+    if (state.pack?._textsLoaded === false) {
+        const pack = state.pack;
+        void ensurePackTexts(pack).then(() => {
+            if (state.pack === pack && state.sceneIndex >= 0) renderReader();
+        });
+    }
 }
 
 /** 让被点的那一行留在可视区里，别被展开的正文面板挤出去。 */
@@ -1542,6 +1728,20 @@ function keepRowVisible(el) {
     else if (r.bottom > br.bottom - 8) box.scrollTop += (r.bottom - br.bottom + 8);
 }
 
+function isMobileReaderLayout() {
+    return window.matchMedia('(max-width: 760px), (orientation: portrait) and (max-aspect-ratio: 3/4)').matches;
+}
+
+function defaultMobileReaderHeight() {
+    const box = document.querySelector('#sf_modal .sf-mgr-box');
+    const bindBar = document.querySelector('#sf_modal .sf-bind-bar');
+    if (box && bindBar) {
+        const diff = Math.round(box.getBoundingClientRect().bottom - bindBar.getBoundingClientRect().top);
+        if (diff > 180) return diff;
+    }
+    return Math.round(window.innerHeight * 0.68);
+}
+
 function renderReader() {
     const $r = $('#sf_reader');
     if (!$r.length) return;
@@ -1550,9 +1750,14 @@ function renderReader() {
     const open = !!cur && state.readerOpen;
 
     $r.toggleClass('is-open', open).toggleClass('has-scene', !!cur);
-    // 手机端记住用户拖过的高度；桌面端是固定分栏，高度交给 flex
-    const mobile = window.matchMedia('(max-width: 760px)').matches;
-    $r[0].style.height = mobile && open && state.readerHeight ? `${state.readerHeight}px` : '';
+    // 手机端：默认高度顶到「聊天记录」栏上沿（并遮住底部导出按钮）；拖过后记住用户高度
+    const mobile = isMobileReaderLayout();
+    if (mobile && open) {
+        const h = state.readerHeight || defaultMobileReaderHeight();
+        $r[0].style.height = `${h}px`;
+    } else {
+        $r[0].style.height = '';
+    }
     const curSi = sceneIndexOf(cur, state.sceneIndex);
     const curFloor = cur ? floorOfSceneIndex(curSi) : null;
     const curName = cur ? sceneLabel(cur, { full: true }) : '';
@@ -1565,7 +1770,10 @@ function renderReader() {
     $('#sf_reader_tags').html(cur && Array.isArray(cur.tags) && cur.tags.length
         ? cur.tags.map((t) => `<span class="sf-scene-tag">${esc(t)}</span>`).join('')
         : '').toggleClass('sf-hidden', !(cur && Array.isArray(cur.tags) && cur.tags.length));
-    $('#sf_reader_body').text(cur ? sceneTextOf(cur) : '点任意一幕，正文显示在这里。').toggleClass('is-empty', !cur);
+    const bodyText = cur
+        ? (state.pack?._textsLoaded === false ? '正在读取正文…' : sceneTextOf(cur))
+        : '点任意一幕，正文显示在这里。';
+    $('#sf_reader_body').text(bodyText).toggleClass('is-empty', !cur || state.pack?._textsLoaded === false);
     $('#sf_prev').prop('disabled', !cur || state.sceneIndex <= 0);
     $('#sf_next').prop('disabled', !cur || state.sceneIndex >= list.length - 1);
     const canBranch = !!state.binding && !state.binding.gone && !!cur && !!cur.hasText && curFloor !== null;
@@ -1579,7 +1787,7 @@ function renderReader() {
         .find('i').attr('class', open ? 'fa-solid fa-chevron-down' : 'fa-solid fa-chevron-up');
 }
 
-/** 手机上的正文抽屉：按住顶部横条上下拖，改高度。桌面端是固定分栏，用不上。 */
+/** 手机上的正文抽屉：按住顶部横条上下拖，实时改高度。桌面端是固定分栏，用不上。 */
 function bindReaderResize() {
     const grip = document.getElementById('sf_reader_grip');
     const pane = document.getElementById('sf_reader');
@@ -1587,10 +1795,18 @@ function bindReaderResize() {
     let startY = 0;
     let startH = 0;
     let dragging = false;
+    let rafId = 0;
+    let pendingH = 0;
 
     const clamp = (h) => {
-        const max = Math.max(240, window.innerHeight - 150);
+        const max = Math.max(240, window.innerHeight - 60);
         return Math.round(Math.max(140, Math.min(max, h)));
+    };
+
+    const flushHeight = () => {
+        rafId = 0;
+        if (!dragging) return;
+        pane.style.height = `${pendingH}px`;
     };
 
     grip.addEventListener('pointerdown', (e) => {
@@ -1598,19 +1814,25 @@ function bindReaderResize() {
         dragging = true;
         startY = e.clientY;
         startH = pane.getBoundingClientRect().height;
+        pendingH = startH;
         pane.classList.add('is-resizing');
         try { grip.setPointerCapture(e.pointerId); } catch (_) { /* 老内核 */ }
         e.preventDefault();
     });
     grip.addEventListener('pointermove', (e) => {
         if (!dragging) return;
-        const h = clamp(startH - (e.clientY - startY));
-        state.readerHeight = h;
-        pane.style.height = `${h}px`;
+        pendingH = clamp(startH - (e.clientY - startY));
+        state.readerHeight = pendingH;
+        if (!rafId) rafId = requestAnimationFrame(flushHeight);
     });
     const stop = (e) => {
         if (!dragging) return;
         dragging = false;
+        if (rafId) {
+            cancelAnimationFrame(rafId);
+            rafId = 0;
+        }
+        pane.style.height = `${pendingH}px`;
         pane.classList.remove('is-resizing');
         try { grip.releasePointerCapture(e.pointerId); } catch (_) { /* 已经释放 */ }
         persistSettings();
@@ -2141,7 +2363,7 @@ function currentBinding() {
 function exportableList(pack = state.pack) {
     if (!pack) return [];
     if (pack === state.pack && Array.isArray(state.exportables)) return state.exportables;
-    const list = flattenScenes(pack, '', { withText: false }).filter((s) => s.hasText);
+    const list = allScenesOf(pack).filter((s) => s.hasText);
     if (pack === state.pack) state.exportables = list;
     return list;
 }
@@ -2696,15 +2918,22 @@ async function runExport() {
     state.titleMode = picked.titleMode;
     persistSettings();
 
+    if (picked.action === 'insert') {
+        await runInsert(pack, picked);
+        return;
+    }
+
+    // 确认页确认后再按需加载正文数据
+    await ensurePackTexts(pack);
     // 先筛后拼：只有真要写进聊天的那几幕才拼正文（以前整卷拼一遍再筛）
-    const scenes = filterByChapter(flattenScenes(pack, picked.scope, { withText: false }), picked.from, picked.to)
+    const scenes = filterBySceneRange(flattenScenes(pack, picked.scope, { withText: false }), picked.from, picked.to)
         .filter((s) => s.hasText);
     if (!scenes.length) {
         toast('warning', '这个范围内没有可导出的幕。');
         return;
     }
     // 这段幕从整本的第几幕起 —— 记进 offset，楼层号 = 幕号 - offset。
-    // 从第 1 章起导出时 offset 就是 0，和以前一模一样。
+    // 从第 1 幕起导出时 offset 就是 0，和以前一模一样。
     const all = exportableList(pack);
     const start = indexOfScene(all, scenes[0]);
     const bind = start >= 0;
@@ -2720,11 +2949,9 @@ async function runExport() {
 }
 
 /**
- * 导出确认页：分卷 / 章节范围 / 楼层标题 / 预览，全在这一页里定。
+ * 导出确认页：分卷 / 幕范围 / 楼层标题 / 预览，全在这一页里定。
  *
- * 以前这些散在首页抽屉和管理面板页脚，两处各存一套、还常常对不上；现在只有一个入口，
- * 首页和管理面板点开的都是它。改完点「导出」才写回设置。
- * 返回 { scope, from, to, titleMode } 或 null（取消）。
+ * 返回 { action: 'export' | 'insert', scope, from, to, titleMode } 或 null（取消）。
  */
 function openExportDialog(packArg = null) {
     return new Promise((resolve) => {
@@ -2746,8 +2973,7 @@ function openExportDialog(packArg = null) {
         const charName = String(char.name || ctx.name2 || 'Character');
         const vols = listVolumes(pack);
         const all = exportableList(pack);
-        // 章节输入框的上限：整本里最大的章号（章号按卷重编时也够用，只是个兜底上限）
-        const maxChap = all.reduce((m, s) => Math.max(m, Number(s.chapNum) || 0), 0) || 9999;
+        const maxSceneCount = () => Math.max(1, flattenScenes(pack, draft.scope, { withText: false }).length);
         const draft = {
             scope: state.scope,
             from: state.exportFrom,
@@ -2788,13 +3014,13 @@ function openExportDialog(packArg = null) {
                         <select id="sf_exp_scope" class="text_pole">${volOpts}</select>
                     </label>
                     <div class="sf-exp-field">
-                        <span>章节</span>
+                        <span>幕范围</span>
                         <div class="sf-exp-range">
                             <span class="sf-range-txt">第</span>
-                            <input id="sf_exp_from" class="text_pole sf-range-num" type="number" min="1" max="${maxChap}" step="1" inputmode="numeric" placeholder="起" value="${esc(draft.from)}" />
+                            <input id="sf_exp_from" class="text_pole sf-range-num" type="number" min="1" max="${all.length || 9999}" step="1" inputmode="numeric" placeholder="起" value="${esc(draft.from)}" />
                             <span class="sf-range-txt">–</span>
-                            <input id="sf_exp_to" class="text_pole sf-range-num" type="number" min="1" max="${maxChap}" step="1" inputmode="numeric" placeholder="末" value="${esc(draft.to)}" />
-                            <span class="sf-range-txt">章</span>
+                            <input id="sf_exp_to" class="text_pole sf-range-num" type="number" min="1" max="${all.length || 9999}" step="1" inputmode="numeric" placeholder="末" value="${esc(draft.to)}" />
+                            <span class="sf-range-txt">幕</span>
                             <button type="button" id="sf_exp_all" class="menu_button sf-btn-sm">全部</button>
                         </div>
                     </div>
@@ -2808,6 +3034,7 @@ function openExportDialog(packArg = null) {
                 </div>
                 <div class="sf-dlg-foot">
                     <button type="button" id="sf_exp_cancel" class="menu_button">取消</button>
+                    <button type="button" id="sf_exp_insert" class="menu_button">插入</button>
                     <button type="button" id="sf_exp_ok" class="menu_button sf-btn-primary">导出</button>
                 </div>
             </div>
@@ -2825,10 +3052,12 @@ function openExportDialog(packArg = null) {
         /** 预览：范围、层数、字数、文件名、绑不绑定，全在这里算一遍 */
         const paint = () => {
             readDraft();
+            const maxSc = maxSceneCount();
+            $('#sf_exp_from, #sf_exp_to').attr('max', maxSc);
             let f = Number(draft.from) || 0;
             let t = Number(draft.to) || 0;
             if (f && t && f > t) [f, t] = [t, f];   // 起止写反了也不拦，按小的到大的算
-            const picked = filterByChapter(flattenScenes(pack, draft.scope, { withText: false }), f, t)
+            const picked = filterBySceneRange(flattenScenes(pack, draft.scope, { withText: false }), f, t)
                 .filter((s) => s.hasText);
             const chars = picked.reduce((n, s) => n + (Number(s.chars) || 0), 0);
             const start = picked.length ? indexOfScene(all, picked[0]) : -1;
@@ -2836,7 +3065,7 @@ function openExportDialog(packArg = null) {
                 ? bindingsLib.rangeLabel(start + 1, start + picked.length, all.length, sceneDisplayName(picked[picked.length - 1], draft.mode))
                 : '';
 
-            const scopeText = [draft.scope || '全书', f || t ? `第 ${f || '1'}–${t || '末'} 章` : '全部章节'].join(' · ');
+            const scopeText = [draft.scope || '全书', f || t ? `第 ${f || '1'}–${t || '末'} 幕` : '全部幕'].join(' · ');
             $('#sf_exp_span').text(picked.length
                 ? `${scopeText} · 第 ${start + 1}–${start + picked.length} 幕 / 全书 ${all.length} 幕`
                 : `${scopeText} · 没有可导出的幕`);
@@ -2845,18 +3074,20 @@ function openExportDialog(packArg = null) {
             $('#sf_exp_note')
                 .text(picked.length
                     ? (start >= 0
-                        ? `导出后自动绑给这本书（起始第 ${start + 1} 幕），并切到这份新聊天。`
+                        ? `导出后自动绑给这本书（起始第 ${start + 1} 幕），并切到这份新聊天；点「插入」可插入到当前聊天指定楼层下方。`
                         : '找不到这一段在整本书里的位置，导完不会绑定成对照表。')
-                    : '换个分卷或清掉章节范围再试。')
+                    : '换个分卷或清掉幕范围再试。')
                 .toggleClass('is-warn', !picked.length || start < 0);
-            $('#sf_exp_ok').prop('disabled', !picked.length);
+            $('#sf_exp_ok, #sf_exp_insert').prop('disabled', !picked.length);
         };
 
         /**
-         * 只留整数、夹在 1..maxChap 之间。
+         * 只留整数、夹在 1..maxSc 之间。
          * 放在 change / blur 上做：输入中途（先敲个 0、或者正打到一半）不打断用户。
          */
         const clampExp = () => {
+            readDraft();
+            const maxSc = maxSceneCount();
             for (const sel of ['#sf_exp_from', '#sf_exp_to']) {
                 const $in = $(sel);
                 const raw = String($in.val() || '').trim();
@@ -2864,11 +3095,10 @@ function openExportDialog(packArg = null) {
                     if (String($in.val() || '') !== '') $in.val('');
                     continue;
                 }
-                // 先按数字读：'-3' 去掉符号会变成 3，那就夹不回来了
                 const n0 = Number(raw);
                 const n = Math.min(
                     Math.max(1, Number.isFinite(n0) ? Math.round(n0) : (Number(raw.replace(/[^0-9]/g, '')) || 1)),
-                    maxChap,
+                    maxSc,
                 );
                 if (String(n) !== String($in.val())) $in.val(n);
             }
@@ -2895,20 +3125,261 @@ function openExportDialog(packArg = null) {
 
         $('#sf_exp_close, #sf_exp_cancel').on('click', () => finish(null));
         $('#sf_export_dlg').on('click', function (e) { if (e.target.id === 'sf_export_dlg') finish(null); });
-        $('#sf_exp_ok').on('click', () => {
+        const submit = (action) => {
             clampExp();
             readDraft();
             let f = Number(draft.from) || 0;
             let t = Number(draft.to) || 0;
             if (f && t && f > t) [f, t] = [t, f];
             finish({
+                action,
                 scope: draft.scope,
                 from: f ? String(f) : '',
                 to: t ? String(t) : '',
                 titleMode: draft.mode,
             });
+        };
+        $('#sf_exp_ok').on('click', () => submit('export'));
+        $('#sf_exp_insert').on('click', () => submit('insert'));
+    });
+}
+
+/**
+ * 插入确认弹窗：默认获取当前聊天最后一个楼层并提示在其下方插入，
+ * 允许用户调整目标楼层、起始幕与末尾幕，不阻塞提交。
+ */
+function confirmInsert(pack, picked) {
+    return new Promise((resolve) => {
+        const ctx = ctxOf();
+        const chat = Array.isArray(ctx.chat) ? ctx.chat : [];
+        const maxFloor = chat.length - 1;
+        const chatName = String(ctx.chatId || (ctx.groupId ? '当前群聊' : '当前聊天')).replace(/\.jsonl$/i, '');
+        const volList = flattenScenes(pack, picked.scope, { withText: false });
+        const maxSc = Math.max(1, volList.length);
+        const all = exportableList(pack);
+
+        let floor = maxFloor;
+        let fromVal = Number(picked.from) || 1;
+        let toVal = Number(picked.to) || volList.length;
+        if (fromVal > toVal) [fromVal, toVal] = [toVal, fromVal];
+
+        let done = false;
+        const finish = (val) => {
+            if (done) return;
+            done = true;
+            $('#sf_insert_dlg').remove();
+            $('body').removeClass('sf-dlg-open');
+            resolve(val);
+        };
+
+        // 后台预加载正文，不阻塞用户直接点击确认插入；加载完若正在看起始/结束幕预览则自动刷新
+        void ensurePackTexts(pack).then(() => {
+            if (!done && $('#sf_ins_prev_mode').val() !== 'floor') readAndPaint();
+        });
+
+        $('#sf_insert_dlg').remove();
+        $('body').addClass('sf-dlg-open').append(`
+        <div id="sf_insert_dlg" class="sf-modal sf-dlg">
+            <div class="sf-modal-box sf-dlg-box">
+                <div class="sf-modal-head">
+                    <b id="sf_ins_head">插入到当前聊天记录</b>
+                    ${closeBtn('sf_ins_close', '取消')}
+                </div>
+                <div class="sf-dlg-body">
+                    <div class="sf-kv"><span>当前聊天</span><b class="sf-kv-wrap">${esc(chatName)}（共 ${chat.length} 层）</b></div>
+                    <div class="sf-exp-field">
+                        <span>目标楼层</span>
+                        <div class="sf-exp-range">
+                            <span class="sf-range-txt">第</span>
+                            <input id="sf_ins_floor" class="text_pole sf-range-num" type="number" min="-1" max="${maxFloor}" step="1" inputmode="numeric" value="${floor}" />
+                            <span class="sf-range-txt">楼下方</span>
+                            <button type="button" id="sf_ins_last" class="menu_button sf-btn-sm">末尾楼层</button>
+                        </div>
+                    </div>
+                    <div class="sf-exp-field">
+                        <span>幕范围</span>
+                        <div class="sf-exp-range">
+                            <span class="sf-range-txt">第</span>
+                            <input id="sf_ins_from" class="text_pole sf-range-num" type="number" min="1" max="${maxSc}" step="1" inputmode="numeric" value="${fromVal}" />
+                            <span class="sf-range-txt">–</span>
+                            <input id="sf_ins_to" class="text_pole sf-range-num" type="number" min="1" max="${maxSc}" step="1" inputmode="numeric" value="${toVal}" />
+                            <span class="sf-range-txt">幕</span>
+                            <button type="button" id="sf_ins_all" class="menu_button sf-btn-sm">全部</button>
+                        </div>
+                    </div>
+                    <div class="sf-dlg-sec">插入确认</div>
+                    <div class="sf-kv"><span>插入位置</span><b id="sf_ins_pos"></b></div>
+                    <div class="sf-kv"><span>起始与结束幕</span><b class="sf-kv-wrap" id="sf_ins_range"></b></div>
+                    <div class="sf-dlg-sec sf-ins-prev-head">
+                        <span id="sf_ins_prev_title">目标楼层的消息</span>
+                        <select id="sf_ins_prev_mode" class="text_pole sf-ins-prev-sel" aria-label="切换预览内容">
+                            <option value="floor">目标楼层消息</option>
+                            <option value="start">起始幕原文</option>
+                            <option value="end">结束幕原文</option>
+                        </select>
+                    </div>
+                    <div id="sf_ins_prev" class="sf-br-prev is-empty"></div>
+                </div>
+                <div class="sf-dlg-foot">
+                    <button type="button" id="sf_ins_cancel" class="menu_button">取消</button>
+                    <button type="button" id="sf_ins_ok" class="menu_button sf-btn-primary">确认插入</button>
+                </div>
+            </div>
+        </div>`);
+
+        const renderPreviewBox = (text, emptyMsg) => {
+            const $p = $('#sf_ins_prev');
+            if (!$p.length) return;
+            const body = String(text || '').trim();
+            if (!body) {
+                $p.addClass('is-empty').html(esc(emptyMsg));
+                return;
+            }
+            const long = body.length > 400;
+            $p.removeClass('is-empty').html(
+                `<div class="sf-br-text${long ? ' is-clamped' : ''}">${esc(body)}</div>`
+                + (long ? '<button type="button" class="sf-br-more">展开全部</button>' : ''),
+            );
+            $p.find('.sf-br-more').on('click', function () {
+                $p.find('.sf-br-text').removeClass('is-clamped');
+                $(this).remove();
+            });
+        };
+
+        const paintPreview = (f, scenes, firstLabel, lastLabel) => {
+            const mode = String($('#sf_ins_prev_mode').val() || 'floor');
+            const $sel = $('#sf_ins_prev_mode');
+            $sel.find('option[value="floor"]').text(f >= 0 ? `第 ${f} 楼消息` : '聊天开头位置');
+            $sel.find('option[value="start"]').text(`起始幕原文 · ${firstLabel}`);
+            $sel.find('option[value="end"]').text(`结束幕原文 · ${lastLabel}`);
+
+            if (mode === 'floor') {
+                if (f < 0 || !chat.length) {
+                    $('#sf_ins_prev_title').text('插入位置说明');
+                    renderPreviewBox('将在聊天最开头（第 0 楼上方）插入，不覆盖任何已有楼层。', '');
+                    return;
+                }
+                $('#sf_ins_prev_title').text(`第 ${f} 楼的消息（将在其下方插入）`);
+                renderPreviewBox(chat[f]?.mes, '这一楼是空的。');
+                return;
+            }
+
+            const isStart = mode === 'start';
+            const targetScene = scenes.length ? (isStart ? scenes[0] : scenes[scenes.length - 1]) : null;
+            $('#sf_ins_prev_title').text(isStart ? `起始幕原文 · ${firstLabel}` : `结束幕原文 · ${lastLabel}`);
+            if (!targetScene) {
+                renderPreviewBox('', '当前范围内没有可预览的幕。');
+                return;
+            }
+            if (pack._textsLoaded === false) {
+                renderPreviewBox('', '⟳ 正在读取正文…');
+                return;
+            }
+            renderPreviewBox(sceneTextOf(targetScene), '这一幕正文为空。');
+        };
+
+        const readAndPaint = () => {
+            const rawF = Number($('#sf_ins_floor').val());
+            floor = Number.isFinite(rawF) ? Math.min(Math.max(-1, Math.round(rawF)), maxFloor) : maxFloor;
+            let f = Number($('#sf_ins_from').val()) || 1;
+            let t = Number($('#sf_ins_to').val()) || maxSc;
+            f = Math.min(Math.max(1, Math.round(f)), maxSc);
+            t = Math.min(Math.max(1, Math.round(t)), maxSc);
+            if (f > t) [f, t] = [t, f];
+
+            const scenes = filterBySceneRange(volList, f, t).filter((s) => s.hasText);
+            const chars = scenes.reduce((n, s) => n + (Number(s.chars) || 0), 0);
+            const firstIdx = scenes.length ? indexOfScene(all, scenes[0]) : -1;
+            const lastIdx = scenes.length ? indexOfScene(all, scenes[scenes.length - 1]) : -1;
+            const firstLabel = scenes.length
+                ? `第 ${firstIdx >= 0 ? firstIdx + 1 : f} 幕（${scenes[0].title}）`
+                : `第 ${f} 幕`;
+            const lastLabel = scenes.length
+                ? `第 ${lastIdx >= 0 ? lastIdx + 1 : t} 幕（${scenes[scenes.length - 1].title}）`
+                : `第 ${t} 幕`;
+
+            $('#sf_ins_head').text(floor >= 0 ? `在第 ${floor} 楼下方插入？` : '在聊天开头插入？');
+            $('#sf_ins_pos').text(scenes.length
+                ? (floor >= 0
+                    ? `第 ${floor} 楼下方 → 新增第 ${floor + 1}–${floor + scenes.length} 楼`
+                    : `聊天开头 → 新增第 0–${scenes.length - 1} 楼`)
+                : '无可插入的幕');
+            $('#sf_ins_range').text(scenes.length
+                ? `${firstLabel} → ${lastLabel}（共 ${scenes.length} 幕 · ${fmtChars(chars)}）`
+                : '该范围内没有带正文的幕');
+            $('#sf_ins_ok').prop('disabled', !scenes.length);
+            paintPreview(floor, scenes, firstLabel, lastLabel);
+            return { floor, from: f, to: t };
+        };
+
+        readAndPaint();
+        $('#sf_ins_floor, #sf_ins_from, #sf_ins_to').on('input change', readAndPaint);
+        $('#sf_ins_prev_mode').on('change', readAndPaint);
+        $('#sf_ins_last').on('click', () => {
+            $('#sf_ins_floor').val(maxFloor);
+            readAndPaint();
+        });
+        $('#sf_ins_all').on('click', () => {
+            $('#sf_ins_from').val(1);
+            $('#sf_ins_to').val(maxSc);
+            readAndPaint();
+        });
+        $('#sf_ins_close, #sf_ins_cancel').on('click', () => finish(null));
+        $('#sf_insert_dlg').on('click', function (e) { if (e.target.id === 'sf_insert_dlg') finish(null); });
+        $('#sf_ins_ok').on('click', () => {
+            const res = readAndPaint();
+            $('#sf_ins_floor').val(res.floor);
+            $('#sf_ins_from').val(res.from);
+            $('#sf_ins_to').val(res.to);
+            finish(res);
         });
     });
+}
+
+async function runInsert(pack, picked) {
+    const ctx = ctxOf();
+    if (!ctx.chatId || !Array.isArray(ctx.chat)) {
+        toast('warning', '请先打开一份聊天记录，再插入幕。');
+        return;
+    }
+    const confirmed = await confirmInsert(pack, picked);
+    if (!confirmed) return;
+
+    showBusy('正在准备正文…', '插入到聊天记录');
+    try {
+        await ensurePackTexts(pack);
+        const scenes = filterBySceneRange(flattenScenes(pack, picked.scope, { withText: false }), confirmed.from, confirmed.to)
+            .filter((s) => s.hasText);
+        if (!scenes.length) {
+            toast('warning', '这个范围内没有可插入的幕。');
+            return;
+        }
+        const chid = ctx.characterId;
+        const char = chid === undefined || chid === null || chid === '' ? null : ctx.characters?.[chid];
+        const charName = String(char?.name || ctx.name2 || 'Character');
+        const messages = buildChatMessages(scenes, charName, Date.now(), picked.titleMode);
+
+        const curCtx = ctxOf();
+        const insertAt = Math.min(Math.max(0, confirmed.floor + 1), curCtx.chat.length);
+        curCtx.chat.splice(insertAt, 0, ...messages);
+        showBusy(`正在写入 ${messages.length} 层…`, '插入到聊天记录');
+        await curCtx.saveChat();
+        closeManager();
+        await curCtx.reloadCurrentChat?.();
+
+        const msg = confirmed.floor >= 0
+            ? `已在第 ${confirmed.floor} 楼下方插入 ${messages.length} 幕`
+            : `已在聊天开头插入 ${messages.length} 幕`;
+        $('#sf_status').text(msg);
+        toast('success', msg);
+    } catch (err) {
+        $('#sf_status').text(`插入失败：${err?.message || err}`);
+        toast('error', `插入失败：${err?.message || err}`);
+    } finally {
+        hideBusy();
+        renderBindingBlock();
+        if ($('#sf_modal').length) renderDetail();
+    }
 }
 
 /**
@@ -2929,6 +3400,7 @@ async function exportUpTo(scene) {
         toast('warning', '书库还没读完，稍等一下再试。');
         return;
     }
+    await ensurePackTexts(pack);
     // 按整本书数，跟当前筛选无关：从第 0 幕一直切到这一幕为止
     const all = exportableList(pack);
     const at = indexOfScene(all, scene);
@@ -3289,7 +3761,7 @@ async function init() {
         return;
     }
     injectDrawer();
-    setupDock();
+    if (state.parallelLore) setupDock();
     watchChatRenames();
     await refreshCorpora();
 }
